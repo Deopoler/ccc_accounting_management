@@ -1,289 +1,1016 @@
+// 이벤트 가등록: 제약, 금액 규칙(Flutter 와 공유하는 표), 상태 전이, 되돌리기, 수동/자동 입금 확인, 권한, 요약.
 import assert from 'node:assert/strict';
-import { before, describe, test } from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { before, beforeEach, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
-import { campusId, createDb, createUser, asUser } from './helpers.mjs';
+import { asUser, campusId, createCampus, createDb, createUser } from './helpers.mjs';
 
-let db;
-let kaist;
-let admin;
-let member;
+const here = dirname(fileURLToPath(import.meta.url));
+const caseTable = JSON.parse(
+  await readFile(join(here, '..', '..', 'test', 'fixtures', 'event_amount_cases.json'), 'utf8'),
+);
 
-before(async () => {
-  db = await createDb();
-  kaist = await campusId(db, 'kaist');
-  admin = await createUser(db, {
-    studentId: '20260001',
-    name: '관리자',
-    role: 'campus_admin',
+const HASH = 'a'.repeat(64);
+
+async function assertDenied(promise) {
+  await assert.rejects(promise, (e) => e.code === '42501' || /permission denied/.test(e.message));
+}
+async function assertRaises(promise, pattern) {
+  await assert.rejects(promise, (e) => e.code === 'P0001' && pattern.test(e.message));
+}
+async function assertStale(promise) {
+  await assert.rejects(promise, (e) => e.code === 'P0009');
+}
+
+// 기본 이벤트: 전체 100000, 가등록 30000, 할인 10000 (할인 총액 90000, 잔금 60000), 가등록 마감 10/2, 완등록 마감 10/31.
+const PREREG = { amount: 100000, prereg: 30000, discount: 10000, end: '2026-10-02', due: '2026-10-31' };
+
+/** 테스트마다 새 DB 와 헬퍼를 만든다. */
+function setup() {
+  const ctx = {};
+  const t = {
+    ctx,
+    async init() {
+      const db = await createDb();
+      Object.assign(ctx, {
+        db,
+        kaist: await campusId(db, 'kaist'),
+        admin: await createUser(db, { studentId: '20200001', name: '관리자', role: 'campus_admin' }),
+        hong: await createUser(db, { studentId: '20240001', name: '홍길동' }),
+        kim: await createUser(db, { studentId: '20240002', name: '김철수' }),
+      });
+    },
+    async event({ title = 'MT', amount = 100000, prereg = null, discount = null, end = null, due = '2026-10-31', campus } = {}) {
+      const { rows } = await ctx.db.query(
+        `insert into public.events (campus_id, title, amount, due_date, prereg_amount, prereg_discount, prereg_end_date)
+         values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+        [campus ?? ctx.kaist, title, amount, due, prereg, discount, end],
+      );
+      return rows[0].id;
+    },
+    preregEvent(title = 'MT') {
+      return t.event({ title, amount: PREREG.amount, prereg: PREREG.prereg, discount: PREREG.discount, end: PREREG.end, due: PREREG.due });
+    },
+    async payment(eventId, userId, override = null) {
+      const { rows } = await ctx.db.query(
+        `insert into public.event_payments (event_id, user_id, amount_override) values ($1, $2, $3) returning id`,
+        [eventId, userId, override],
+      );
+      return rows[0].id;
+    },
+    async row(paymentId) {
+      const { rows } = await ctx.db.query('select * from public.event_payments where id = $1', [paymentId]);
+      return rows[0];
+    },
+    async deposit({ name = '홍길동', amount, at, receivedAt = at, campus, status = 'unmatched' }) {
+      const { rows } = await ctx.db.query(
+        `insert into public.bank_deposits
+           (campus_id, dedupe_key, raw_hash, bank_code, status, depositor_name, amount, deposited_at, received_at)
+         values ($1, $2, $3, 'toss', $4, $5, $6, $7, $8) returning id`,
+        [campus ?? ctx.kaist, `dk-${Math.random()}`, HASH, status, name, amount, at, receivedAt],
+      );
+      return rows[0].id;
+    },
+    async dep(id) {
+      const { rows } = await ctx.db.query(
+        'select status, match_reason, candidate_snapshot from public.bank_deposits where id = $1',
+        [id],
+      );
+      return rows[0];
+    },
+    async match(depositId) {
+      const { rows } = await ctx.db.query('select private.match_and_confirm_deposit($1) as r', [depositId]);
+      return rows[0].r;
+    },
+    rpc: (sql, params) => asUser(ctx.db, ctx.admin, sql, params),
+    cash: (paymentId, state, type) =>
+      t.rpc('select public.admin_set_event_payment_paid($1, $2, $3)', [paymentId, state, type]),
+    undo: (paymentId, state) =>
+      t.rpc('select public.admin_undo_event_payment_paid($1, $2)', [paymentId, state]),
+    link: (depositId, paymentId, allow = false) =>
+      t.rpc('select public.admin_link_deposit_to_event($1, $2, $3)', [depositId, paymentId, allow]),
+    undoDeposit: (depositId) => t.rpc('select public.admin_undo_deposit($1)', [depositId]),
+  };
+  return t;
+}
+
+// KST(UTC+9) 기준 시각을 ISO 로 만든다.
+const kst = (s) => `${s}+09:00`;
+
+describe('가등록 금액 규칙 표 (Flutter test/event_test.dart 와 같은 표)', () => {
+  const t = setup();
+  before(() => t.init());
+
+  for (const c of caseTable.cases) {
+    test(c.name, async () => {
+      const spec = caseTable.events[c.event];
+      const eventId = await t.event({
+        amount: spec.amount,
+        prereg: spec.preregAmount ?? null,
+        discount: spec.preregDiscount ?? null,
+        end: spec.preregEndDate ?? null,
+        due: spec.dueDate,
+      });
+      const paymentId = await t.payment(eventId, t.ctx.hong, c.override);
+      if (c.state === 'prereg_paid') {
+        await t.ctx.db.query(
+          'update public.event_payments set prereg_paid_at = now(), prereg_paid_amount = $2 where id = $1',
+          [paymentId, spec.preregAmount],
+        );
+      } else if (c.state === 'full_paid') {
+        await t.ctx.db.query(
+          `update public.event_payments set is_paid = true,
+             prereg_paid_at = case when $2 then now() end,
+             prereg_paid_amount = case when $2 then $3::int end
+           where id = $1`,
+          [paymentId, c.preregSlot, spec.preregAmount ?? null],
+        );
+      }
+      const { rows } = await t.ctx.db.query(
+        'select * from public.get_event_payment_amount($1, $2, $3::date, $4::int)',
+        [eventId, paymentId, c.date, c.depositAmount],
+      );
+      assert.deepEqual(rows[0], {
+        period: c.expect.period,
+        payable_type: c.expect.payableType,
+        expected_amount: c.expect.expectedAmount,
+        remaining: c.expect.remaining,
+      });
+    });
+  }
+});
+
+describe('가등록 설정 제약', () => {
+  const t = setup();
+  before(() => t.init());
+
+  const insert = (amount, prereg, discount, end, due) => t.event({ amount, prereg, discount, end, due });
+
+  test('유효한 설정은 저장된다', async () => {
+    await insert(100000, 30000, 10000, '2026-10-02', '2026-10-31');
+    await insert(100000, 30000, 0, '2026-10-02', '2026-10-31');
   });
-  member = await createUser(db, {
-    studentId: '20260002',
-    name: '회원',
+
+  test('세 값은 모두 있거나 모두 없어야 한다', async () => {
+    await assert.rejects(insert(100000, 30000, null, null, '2026-10-31'), /events_prereg_all_or_none/);
+    await assert.rejects(insert(100000, null, 10000, null, '2026-10-31'), /events_prereg_all_or_none/);
+    await assert.rejects(insert(100000, null, null, '2026-10-02', '2026-10-31'), /events_prereg_all_or_none/);
+  });
+
+  test('할인은 0 이상 전체 금액 미만, 가등록 입금액은 양수이면서 잔금이 남아야 한다', async () => {
+    await assert.rejects(insert(100000, 30000, -1, '2026-10-02', '2026-10-31'), /events_prereg_discount/);
+    await assert.rejects(insert(100000, 30000, 100000, '2026-10-02', '2026-10-31'), /events_prereg_(discount|amount)/);
+    await assert.rejects(insert(100000, 0, 10000, '2026-10-02', '2026-10-31'), /events_prereg_amount/);
+    await assert.rejects(insert(100000, -5, 10000, '2026-10-02', '2026-10-31'), /events_prereg_amount/);
+    // 잔금(전체 - 할인 - 가등록)이 0 이면 거절, 1 이면 허용
+    await assert.rejects(insert(100000, 90000, 10000, '2026-10-02', '2026-10-31'), /events_prereg_amount/);
+    await insert(100000, 89999, 10000, '2026-10-02', '2026-10-31');
+  });
+
+  test('가등록 마감일은 완등록 마감일보다 앞서야 하고 마감일이 있어야 한다', async () => {
+    await assert.rejects(insert(100000, 30000, 10000, '2026-10-31', '2026-10-31'), /events_prereg_end_before_due/);
+    await assert.rejects(insert(100000, 30000, 10000, '2026-11-01', '2026-10-31'), /events_prereg_end_before_due/);
+    await assert.rejects(insert(100000, 30000, 10000, '2026-10-02', null), /events_prereg_end_before_due/);
+  });
+
+  test('송금 행 제약: 가등록 금액은 시각과 함께, 합산 표시는 완납+가등록과 함께', async () => {
+    const eventId = await t.preregEvent();
+    const paymentId = await t.payment(eventId, t.ctx.hong);
+    await assert.rejects(
+      t.ctx.db.query('update public.event_payments set prereg_paid_at = now() where id = $1', [paymentId]),
+      /event_payments_prereg_slot/,
+    );
+    await assert.rejects(
+      t.ctx.db.query('update public.event_payments set paid_whole_total = true where id = $1', [paymentId]),
+      /event_payments_whole_total/,
+    );
+  });
+
+  test('가등록 입금이 기록된 이벤트는 가등록 설정을 끌 수 없고, 금액 수정은 허용된다', async () => {
+    const eventId = await t.preregEvent();
+    const paymentId = await t.payment(eventId, t.ctx.hong);
+    await t.cash(paymentId, 'none', 'prereg');
+    await assertRaises(
+      asUser(t.ctx.db, t.ctx.admin,
+        'update public.events set prereg_amount = null, prereg_discount = null, prereg_end_date = null where id = $1', [eventId]),
+      /가등록 설정을 끌 수 없습니다/,
+    );
+    const r = await asUser(t.ctx.db, t.ctx.admin, 'update public.events set prereg_discount = 20000 where id = $1', [eventId]);
+    assert.equal(r.affectedRows, 1);
+    // 입금이 없는 이벤트는 끌 수 있다.
+    const free = await t.preregEvent('free');
+    const r2 = await asUser(t.ctx.db, t.ctx.admin,
+      'update public.events set prereg_amount = null, prereg_discount = null, prereg_end_date = null where id = $1', [free]);
+    assert.equal(r2.affectedRows, 1);
   });
 });
 
-describe('event pre-registration', () => {
-  test('constraints require complete settings and valid amounts', async () => {
-    await assert.rejects(db.query(
-      `insert into public.events
-       (campus_id,title,amount,due_date,prereg_amount)
-       values ($1,'bad',100000,'2026-10-31',30000)`,
-      [kaist],
-    ));
+describe('상태 전이와 현금 확인 RPC', () => {
+  const t = setup();
+  beforeEach(() => t.init());
+
+  test('none -> prereg_paid -> full_paid (잔금), 기록 금액은 총 납부액', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong);
+
+    await t.cash(id, 'none', 'prereg');
+    let r = await t.row(id);
+    assert.equal(r.payment_state, 'prereg_paid');
+    assert.equal(r.is_paid, false);
+    assert.equal(r.prereg_paid_amount, 30000);
+    assert.equal(r.paid_amount, null);
+    assert.equal(r.prereg_confirmed_by, t.ctx.admin);
+    assert.ok(r.prereg_paid_at instanceof Date);
+
+    await t.cash(id, 'prereg_paid', 'balance');
+    r = await t.row(id);
+    assert.equal(r.payment_state, 'full_paid');
+    assert.equal(r.is_paid, true);
+    assert.equal(r.paid_amount, 90000);
+    assert.equal(r.paid_whole_total, false);
+    assert.equal(r.confirmed_by, t.ctx.admin);
   });
 
-  test('period and state transitions use the single amount function', async () => {
-    const { rows: [event] } = await db.query(
-      `insert into public.events
-       (campus_id,title,amount,due_date,prereg_amount,prereg_discount,prereg_end_date)
-       values ($1,'MT',100000,'2026-10-31',30000,10000,'2026-10-02')
-       returning id`,
-      [kaist],
-    );
-    const { rows: [payment] } = await db.query(
-      `insert into public.event_payments (event_id,user_id)
-       values ($1,$2) returning id`,
-      [event.id, member],
-    );
-
-    const endDay = await db.query(
-      `select * from public.get_event_payment_amount($1,$2,'2026-10-02'::date)`,
-      [event.id, payment.id],
-    );
-    assert.deepEqual(endDay.rows[0], {
-      period: 'prereg',
-      payable_type: 'prereg',
-      expected_amount: 30000,
-      remaining: 30000,
-    });
-
-    await asUser(db, admin,
-      `select public.admin_set_event_payment_paid($1,'none','prereg')`,
-      [payment.id]);
-    const prereg = await db.query(
-      `select payment_state,prereg_paid_amount from public.event_payments where id=$1`,
-      [payment.id],
-    );
-    assert.deepEqual(prereg.rows[0], {
-      payment_state: 'prereg_paid',
-      prereg_paid_amount: 30000,
-    });
-
-    await asUser(db, admin,
-      `select public.admin_set_event_payment_paid($1,'prereg_paid','balance')`,
-      [payment.id]);
-    const full = await db.query(
-      `select payment_state,is_paid,paid_amount from public.event_payments where id=$1`,
-      [payment.id],
-    );
-    assert.deepEqual(full.rows[0], {
-      payment_state: 'full_paid',
-      is_paid: true,
-      paid_amount: 60000,
-    });
+  test('none -> full_paid 합산(할인 총액)은 두 슬롯을 함께 채운다', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong);
+    await t.cash(id, 'none', 'prereg_and_balance');
+    const r = await t.row(id);
+    assert.equal(r.payment_state, 'full_paid');
+    assert.equal(r.prereg_paid_amount, 30000);
+    assert.equal(r.paid_amount, 90000);
+    assert.equal(r.paid_whole_total, true);
   });
 
-  test('whole discounted total confirms prereg and full together', async () => {
-    const { rows: [event] } = await db.query(
-      `insert into public.events
-       (campus_id,title,amount,due_date,prereg_amount,prereg_discount,prereg_end_date)
-       values ($1,'합산',100000,'2026-10-31',30000,10000,'2026-10-02')
-       returning id`,
-      [kaist],
+  test('none -> full_paid 전액(할인 없음)', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong);
+    await t.cash(id, 'none', 'full');
+    const r = await t.row(id);
+    assert.equal(r.payment_state, 'full_paid');
+    assert.equal(r.paid_amount, 100000);
+    assert.equal(r.prereg_paid_at, null);
+  });
+
+  test('가등록이 없는 이벤트는 전액만 확인할 수 있다', async () => {
+    const eventId = await t.event({ amount: 50000 });
+    const id = await t.payment(eventId, t.ctx.hong);
+    await assertRaises(t.cash(id, 'none', 'prereg'), /전액만/);
+    await t.cash(id, 'none', 'full');
+    const r = await t.row(id);
+    assert.equal(r.paid_amount, 50000);
+    assert.equal(r.paid_whole_total, false);
+  });
+
+  test('상태와 유형이 맞지 않거나 금액 설정이 비정상이면 거절한다', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong);
+    await assertRaises(t.cash(id, 'none', 'balance'), /현재 상태/);
+    await assertRaises(t.cash(id, 'none', 'bogus'), /유효하지 않은 송금 유형/);
+    const low = await t.payment(eventId, t.ctx.kim, 40000); // 할인 총액 30000 = 가등록 입금액, 잔금 0
+    await assertRaises(t.cash(low, 'none', 'prereg'), /가등록 설정보다 낮아/);
+    await t.cash(low, 'none', 'full'); // 전액 확인은 가능
+    assert.equal((await t.row(low)).paid_amount, 40000);
+  });
+
+  test('같은 상태로 두 번 확인하면 두 번째는 P0009 (CAS)', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong);
+    await t.cash(id, 'none', 'prereg');
+    await assertStale(t.cash(id, 'none', 'prereg'));
+    await assertStale(t.cash(id, 'none', 'full'));
+    assert.equal((await t.row(id)).payment_state, 'prereg_paid');
+  });
+
+  test('개인 금액: 가등록 입금액은 그대로, 잔금/합산은 개인 금액 기준', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong, 50000);
+    await t.cash(id, 'none', 'prereg_and_balance');
+    const r = await t.row(id);
+    assert.equal(r.paid_amount, 40000);
+    assert.equal(r.prereg_paid_amount, 30000);
+
+    const id2 = await t.payment(eventId, t.ctx.kim, 50000);
+    await t.cash(id2, 'none', 'prereg');
+    await t.cash(id2, 'prereg_paid', 'balance');
+    assert.equal((await t.row(id2)).paid_amount, 40000);
+  });
+
+  test('개인 금액 변경은 CAS 이고 음수는 거절된다, 입금 후 변경해도 기록 금액은 유지된다', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong);
+    await t.rpc('select public.admin_set_event_payment_override($1, null, 70000)', [id]);
+    assert.equal((await t.row(id)).amount_override, 70000);
+    await assertStale(t.rpc('select public.admin_set_event_payment_override($1, null, 60000)', [id]));
+    await assertRaises(t.rpc('select public.admin_set_event_payment_override($1, 70000, -1)', [id]), /유효하지 않은 금액/);
+
+    await t.cash(id, 'none', 'prereg');
+    await t.cash(id, 'prereg_paid', 'balance');
+    assert.equal((await t.row(id)).paid_amount, 60000); // 70000 - 10000
+    await t.rpc('select public.admin_set_event_payment_override($1, 70000, 80000)', [id]);
+    const r = await t.row(id);
+    assert.equal(r.amount_override, 80000);
+    assert.equal(r.paid_amount, 60000); // 기록된 금액은 그대로
+    assert.equal(r.payment_state, 'full_paid');
+  });
+
+  test('이벤트 금액/할인을 입금 후 바꿔도 기록은 유지되고 요약에 차이가 드러난다', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong);
+    await t.cash(id, 'none', 'prereg');
+    await t.cash(id, 'prereg_paid', 'balance');
+    await asUser(t.ctx.db, t.ctx.admin,
+      'update public.events set amount = 120000, prereg_discount = 20000 where id = $1', [eventId]);
+
+    const r = await t.row(id);
+    assert.equal(r.paid_amount, 90000);
+    assert.equal(r.prereg_paid_amount, 30000);
+    assert.equal(r.payment_state, 'full_paid');
+
+    const { rows: [s] } = await t.ctx.db.query('select * from public.event_payment_summaries where event_id = $1', [eventId]);
+    assert.equal(Number(s.collected_amount), 90000); // 기록된 납부액
+    assert.equal(Number(s.expected_amount), 100000); // 바뀐 설정 기준(120000 - 20000)
+    assert.equal(Number(s.expected_amount) - Number(s.collected_amount), 10000); // 차이
+  });
+});
+
+describe('되돌리기', () => {
+  const t = setup();
+  beforeEach(() => t.init());
+
+  test('가등록 현금 확인을 되돌린다 (prereg_paid -> none)', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    await t.cash(id, 'none', 'prereg');
+    await t.undo(id, 'prereg_paid');
+    const r = await t.row(id);
+    assert.equal(r.payment_state, 'none');
+    assert.equal(r.prereg_paid_at, null);
+    assert.equal(r.prereg_paid_amount, null);
+    assert.equal(r.prereg_confirmed_by, null);
+  });
+
+  test('잔금(별도 입금) 현금 확인을 되돌리면 prereg_paid 로 돌아가고 가등록은 유지된다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    await t.cash(id, 'none', 'prereg');
+    await t.cash(id, 'prereg_paid', 'balance');
+    await t.undo(id, 'full_paid');
+    const r = await t.row(id);
+    assert.equal(r.payment_state, 'prereg_paid');
+    assert.equal(r.is_paid, false);
+    assert.equal(r.paid_amount, null);
+    assert.equal(r.paid_at, null);
+    assert.equal(r.confirmed_by, null);
+    assert.equal(r.prereg_paid_amount, 30000);
+    assert.notEqual(r.prereg_paid_at, null);
+  });
+
+  test('합산 현금 확인을 되돌리면 두 슬롯과 합산 표시가 모두 해제된다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    await t.cash(id, 'none', 'prereg_and_balance');
+    await t.undo(id, 'full_paid');
+    const r = await t.row(id);
+    assert.equal(r.payment_state, 'none');
+    assert.equal(r.paid_whole_total, false);
+    assert.equal(r.paid_amount, null);
+    assert.equal(r.prereg_paid_at, null);
+    assert.equal(r.prereg_paid_amount, null);
+  });
+
+  test('가등록 없이 전액 확인한 건과 가등록 없는 이벤트는 기존처럼 해제된다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    await t.cash(id, 'none', 'full');
+    await t.undo(id, 'full_paid');
+    assert.equal((await t.row(id)).payment_state, 'none');
+
+    const plain = await t.payment(await t.event({ amount: 50000 }), t.ctx.kim);
+    await t.cash(plain, 'none', 'full');
+    await t.undo(plain, 'full_paid');
+    const r = await t.row(plain);
+    assert.equal(r.is_paid, false);
+    assert.equal(r.paid_amount, null);
+  });
+
+  test('상태가 다르면 P0009, 완납 상태에서 가등록만 취소하는 요청도 거절된다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    await assertStale(t.undo(id, 'none'));
+    await assertStale(t.undo(id, 'full_paid'));
+    await t.cash(id, 'none', 'prereg');
+    await t.cash(id, 'prereg_paid', 'balance');
+    await assertStale(t.undo(id, 'prereg_paid')); // 잔금 먼저 취소해야 한다
+    assert.equal((await t.row(id)).payment_state, 'full_paid');
+  });
+
+  test('입금 연결 건: 잔금 입금만 되돌리면 그 입금만 undone, 가등록 입금은 유지', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d1 = await t.deposit({ amount: 30000, at: kst('2026-10-01T10:00:00') });
+    const d2 = await t.deposit({ amount: 60000, at: kst('2026-10-05T10:00:00') });
+    await t.link(d1, id);
+    await t.link(d2, id);
+    let r = await t.row(id);
+    assert.equal(r.payment_state, 'full_paid');
+    assert.equal(r.prereg_deposit_id, d1);
+    assert.equal(r.confirmed_deposit_id, d2);
+    assert.equal(r.paid_amount, 90000);
+
+    await t.undo(id, 'full_paid');
+    r = await t.row(id);
+    assert.equal(r.payment_state, 'prereg_paid');
+    assert.equal(r.confirmed_deposit_id, null);
+    assert.equal(r.prereg_deposit_id, d1);
+    assert.equal((await t.dep(d2)).status, 'undone');
+    assert.equal((await t.dep(d1)).status, 'manual_matched');
+
+    await t.undo(id, 'prereg_paid');
+    r = await t.row(id);
+    assert.equal(r.payment_state, 'none');
+    assert.equal(r.prereg_deposit_id, null);
+    assert.equal((await t.dep(d1)).status, 'undone');
+  });
+
+  test('입금 연결 합산 건을 되돌리면 두 슬롯이 해제되고 입금은 undone', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d = await t.deposit({ amount: 90000, at: kst('2026-10-02T10:00:00') });
+    await t.link(d, id);
+    let r = await t.row(id);
+    assert.equal(r.paid_whole_total, true);
+    assert.equal(r.prereg_deposit_id, d);
+    assert.equal(r.confirmed_deposit_id, d);
+
+    await t.undo(id, 'full_paid');
+    r = await t.row(id);
+    assert.equal(r.payment_state, 'none');
+    assert.equal(r.prereg_deposit_id, null);
+    assert.equal(r.confirmed_deposit_id, null);
+    assert.equal(r.paid_whole_total, false);
+    assert.equal((await t.dep(d)).status, 'undone');
+  });
+});
+
+describe('입금 쪽 취소 (admin_undo_deposit)', () => {
+  const t = setup();
+  beforeEach(() => t.init());
+
+  test('가등록 입금만 취소하면 none 으로 돌아간다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d = await t.deposit({ amount: 30000, at: kst('2026-10-02T10:00:00') });
+    assert.equal(await t.match(d), 'auto_matched');
+    await t.undoDeposit(d);
+    const r = await t.row(id);
+    assert.equal(r.payment_state, 'none');
+    assert.equal(r.prereg_deposit_id, null);
+    assert.equal(r.prereg_paid_amount, null);
+    assert.equal((await t.dep(d)).status, 'undone');
+  });
+
+  test('잔금 입금만 취소하면 prereg_paid, 별도 잔금이 있는 상태에서 가등록 입금 취소는 거절', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d1 = await t.deposit({ amount: 30000, at: kst('2026-10-01T10:00:00') });
+    const d2 = await t.deposit({ amount: 60000, at: kst('2026-10-05T10:00:00') });
+    assert.equal(await t.match(d1), 'auto_matched');
+    assert.equal(await t.match(d2), 'auto_matched');
+
+    await assertRaises(t.undoDeposit(d1), /잔금 먼저 취소/);
+    assert.equal((await t.row(id)).payment_state, 'full_paid');
+    assert.equal((await t.dep(d1)).status, 'auto_matched');
+
+    await t.undoDeposit(d2);
+    let r = await t.row(id);
+    assert.equal(r.payment_state, 'prereg_paid');
+    assert.equal(r.prereg_deposit_id, d1);
+    await t.undoDeposit(d1);
+    r = await t.row(id);
+    assert.equal(r.payment_state, 'none');
+  });
+
+  test('현금으로 잔금을 확인한 상태에서도 가등록 입금 취소는 거절된다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d1 = await t.deposit({ amount: 30000, at: kst('2026-10-01T10:00:00') });
+    assert.equal(await t.match(d1), 'auto_matched');
+    await t.cash(id, 'prereg_paid', 'balance');
+    await assertRaises(t.undoDeposit(d1), /잔금 먼저 취소/);
+  });
+
+  test('합산 입금을 취소하면 두 슬롯이 모두 해제된다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d = await t.deposit({ amount: 90000, at: kst('2026-10-02T10:00:00') });
+    assert.equal(await t.match(d), 'auto_matched');
+    assert.equal((await t.row(id)).paid_whole_total, true);
+    await t.undoDeposit(d);
+    const r = await t.row(id);
+    assert.equal(r.payment_state, 'none');
+    assert.equal(r.paid_whole_total, false);
+    assert.equal(r.paid_amount, null);
+    assert.equal(r.prereg_paid_amount, null);
+  });
+
+  test('기존 이벤트 입금 취소는 기존과 같다', async () => {
+    const id = await t.payment(await t.event({ amount: 50000 }), t.ctx.hong);
+    const d = await t.deposit({ amount: 50000, at: kst('2026-10-03T10:00:00') });
+    assert.equal(await t.match(d), 'auto_matched');
+    await t.undoDeposit(d);
+    const r = await t.row(id);
+    assert.equal(r.is_paid, false);
+    assert.equal(r.confirmed_deposit_id, null);
+  });
+});
+
+describe('수동 입금 연결', () => {
+  const t = setup();
+  beforeEach(() => t.init());
+
+  test('지불 유형은 서버가 정한다: 가등록 / 합산 / 잔금 / 전액', async () => {
+    const eventId = await t.preregEvent();
+
+    const a = await t.payment(eventId, t.ctx.hong);
+    const da = await t.deposit({ amount: 30000, at: kst('2026-10-02T12:00:00') });
+    await t.link(da, a);
+    let r = await t.row(a);
+    assert.equal(r.payment_state, 'prereg_paid');
+    assert.equal(r.prereg_deposit_id, da);
+    assert.equal(r.prereg_paid_amount, 30000);
+    assert.equal(r.confirmed_deposit_id, null);
+
+    const db2 = await t.deposit({ amount: 60000, at: kst('2026-10-03T12:00:00') });
+    await t.link(db2, a);
+    r = await t.row(a);
+    assert.equal(r.payment_state, 'full_paid');
+    assert.equal(r.confirmed_deposit_id, db2);
+    assert.equal(r.paid_amount, 90000);
+    assert.equal(r.paid_whole_total, false);
+
+    const b = await t.payment(eventId, t.ctx.kim);
+    const dw = await t.deposit({ name: '김철수', amount: 90000, at: kst('2026-10-01T12:00:00') });
+    await t.link(dw, b);
+    r = await t.row(b);
+    assert.equal(r.paid_whole_total, true);
+    assert.equal(r.prereg_deposit_id, dw);
+    assert.equal(r.confirmed_deposit_id, dw);
+    assert.equal(r.paid_amount, 90000);
+
+    const user3 = await createUser(t.ctx.db, { studentId: '20240003', name: '이영희' });
+    const c = await t.payment(eventId, user3);
+    const df = await t.deposit({ name: '이영희', amount: 100000, at: kst('2026-10-04T12:00:00') });
+    await t.link(df, c);
+    r = await t.row(c);
+    assert.equal(r.payment_state, 'full_paid');
+    assert.equal(r.prereg_paid_at, null);
+    assert.equal(r.paid_amount, 100000);
+    for (const id of [da, db2, dw, df]) assert.equal((await t.dep(id)).status, 'manual_matched');
+  });
+
+  test('금액이 인식되지 않으면 거절하고, 플래그를 주면 서버가 정한 유형으로 입금액을 기록한다', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong);
+    // 가등록 기간에 전체 금액(100000)을 입금: 가등록 입금액(30000)이 아니므로 불일치
+    const d = await t.deposit({ amount: 100000, at: kst('2026-10-02T12:00:00') });
+    await assertRaises(t.link(d, id), /금액이 다릅니다/);
+    assert.equal((await t.row(id)).payment_state, 'none');
+    assert.equal((await t.dep(d)).status, 'unmatched');
+
+    await t.link(d, id, true);
+    const r = await t.row(id);
+    assert.equal(r.payment_state, 'prereg_paid'); // 다른 유형으로 추측하지 않는다
+    assert.equal(r.prereg_paid_amount, 100000); // 실제 입금액 기록
+    assert.equal(r.prereg_deposit_id, d);
+
+    // 완등록 기간 잔금: 다른 금액은 플래그가 있어야 하고 balance 로 기록된다
+    const d2 = await t.deposit({ amount: 50000, at: kst('2026-10-05T12:00:00') });
+    await assertRaises(t.link(d2, id), /금액이 다릅니다/);
+    await t.link(d2, id, true);
+    const r2 = await t.row(id);
+    assert.equal(r2.payment_state, 'full_paid');
+    assert.equal(r2.confirmed_deposit_id, d2);
+    assert.equal(r2.paid_amount, 150000); // 가등록 100000 + 잔금 50000
+  });
+
+  test('이미 완납이거나 이미 연결된 입금은 거절한다 (이중 확인)', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong);
+    const d = await t.deposit({ amount: 30000, at: kst('2026-10-02T12:00:00') });
+    await t.link(d, id);
+    await assertRaises(t.link(d, id), /연결할 수 없는 입금 상태/);
+    const other = await t.payment(eventId, t.ctx.kim);
+    const d2 = await t.deposit({ amount: 30000, at: kst('2026-10-02T13:00:00') });
+    await t.link(d2, other);
+    await t.cash(other, 'prereg_paid', 'balance');
+    const d3 = await t.deposit({ amount: 60000, at: kst('2026-10-05T13:00:00') });
+    await assertRaises(t.link(d3, other), /이미 송금 확인된 대상/);
+  });
+
+  test('다른 캠퍼스 입금/이벤트, 일반 회원, 다른 캠퍼스 관리자는 연결할 수 없다', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong);
+    const d = await t.deposit({ amount: 30000, at: kst('2026-10-02T12:00:00') });
+    await assertRaises(
+      asUser(t.ctx.db, t.ctx.hong, 'select public.admin_link_deposit_to_event($1, $2, false)', [d, id]),
+      /찾을 수 없습니다/,
     );
-    const { rows: [payment] } = await db.query(
-      `insert into public.event_payments (event_id,user_id)
-       values ($1,$2) returning id`,
-      [event.id, member],
+
+    const snu = await createCampus(t.ctx.db, { code: 'snu' });
+    const snuAdmin = await createUser(t.ctx.db, { studentId: '20230001', name: 'SNU 관리자', role: 'campus_admin', campus: 'snu' });
+    await assertRaises(
+      asUser(t.ctx.db, snuAdmin, 'select public.admin_link_deposit_to_event($1, $2, false)', [d, id]),
+      /찾을 수 없습니다/,
     );
-    await asUser(db, admin,
-      `select public.admin_set_event_payment_paid($1,'none','prereg_and_balance')`,
-      [payment.id]);
-    const { rows } = await db.query(
-      `select payment_state,prereg_paid_amount,paid_amount,is_paid
-       from public.event_payments where id=$1`,
-      [payment.id],
+    const snuDeposit = await t.deposit({ amount: 30000, at: kst('2026-10-02T12:00:00'), campus: snu });
+    await assertRaises(
+      t.rpc('select public.admin_link_deposit_to_event($1, $2, false)', [snuDeposit, id]),
+      /찾을 수 없습니다/,
     );
-    assert.deepEqual(rows[0], {
-      payment_state: 'full_paid',
-      prereg_paid_amount: 30000,
-      paid_amount: 90000,
-      is_paid: true,
+  });
+});
+
+describe('자동 매칭', () => {
+  const t = setup();
+  beforeEach(() => t.init());
+
+  test('가등록 기간 + 가등록 입금액 -> prereg (확인자는 기록하지 않는다)', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d = await t.deposit({ amount: 30000, at: kst('2026-10-02T10:00:00') });
+    assert.equal(await t.match(d), 'auto_matched');
+    const r = await t.row(id);
+    assert.equal(r.payment_state, 'prereg_paid');
+    assert.equal(r.prereg_deposit_id, d);
+    assert.equal(r.prereg_paid_amount, 30000);
+    assert.equal(r.prereg_confirmed_by, null);
+    assert.equal(r.confirmed_by, null);
+    assert.equal((await t.dep(d)).match_reason, 'exact_event_prereg');
+  });
+
+  test('가등록 기간 + 할인 총액 -> 합산(두 슬롯, 같은 입금)', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d = await t.deposit({ amount: 90000, at: kst('2026-10-01T10:00:00') });
+    assert.equal(await t.match(d), 'auto_matched');
+    const r = await t.row(id);
+    assert.equal(r.payment_state, 'full_paid');
+    assert.equal(r.paid_whole_total, true);
+    assert.equal(r.prereg_deposit_id, d);
+    assert.equal(r.confirmed_deposit_id, d);
+    assert.equal(r.paid_amount, 90000);
+    assert.equal(r.prereg_paid_amount, 30000);
+    assert.equal((await t.dep(d)).match_reason, 'exact_event_prereg_and_balance');
+  });
+
+  test('완등록 기간 + 가등록 입금 상태 + 잔금 -> balance', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    await t.cash(id, 'none', 'prereg');
+    const d = await t.deposit({ amount: 60000, at: kst('2026-10-03T10:00:00') });
+    assert.equal(await t.match(d), 'auto_matched');
+    const r = await t.row(id);
+    assert.equal(r.payment_state, 'full_paid');
+    assert.equal(r.confirmed_deposit_id, d);
+    assert.equal(r.prereg_deposit_id, null);
+    assert.equal(r.paid_amount, 90000);
+    assert.equal(r.paid_whole_total, false);
+    assert.equal((await t.dep(d)).match_reason, 'exact_event_balance');
+  });
+
+  test('완등록 기간 + 미입금 + 전체 금액 -> full (할인 없음)', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d = await t.deposit({ amount: 100000, at: kst('2026-10-20T10:00:00') });
+    assert.equal(await t.match(d), 'auto_matched');
+    const r = await t.row(id);
+    assert.equal(r.payment_state, 'full_paid');
+    assert.equal(r.prereg_paid_at, null);
+    assert.equal(r.paid_amount, 100000);
+    assert.equal((await t.dep(d)).match_reason, 'exact_event_full');
+  });
+
+  test('완등록 마감 이후 입금도 기존처럼 완등록 기간으로 매칭된다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d = await t.deposit({ amount: 100000, at: kst('2026-12-01T10:00:00') });
+    assert.equal(await t.match(d), 'auto_matched');
+    assert.equal((await t.row(id)).payment_state, 'full_paid');
+  });
+
+  test('기간/금액이 맞지 않으면 수동 처리한다 (추측 금지)', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong);
+    const cases = [
+      [100000, '2026-10-02T10:00:00'], // 가등록 기간에 전체 금액
+      [60000, '2026-10-02T10:00:00'], // 가등록 입금 전 잔금 금액
+      [30000, '2026-10-03T10:00:00'], // 완등록 기간에 가등록 입금액
+      [90000, '2026-10-03T10:00:00'], // 완등록 기간에 할인 총액
+      [45000, '2026-10-02T10:00:00'], // 임의 금액
+    ];
+    for (const [amount, at] of cases) {
+      const d = await t.deposit({ amount, at: kst(at) });
+      assert.equal(await t.match(d), 'unmatched', `${amount} ${at}`);
+      assert.equal((await t.dep(d)).match_reason, 'no_candidate');
+    }
+    assert.equal((await t.row(id)).payment_state, 'none');
+
+    // 가등록 입금 후 가등록 기간 중 잔금은 조기 납부라 수동
+    await t.cash(id, 'none', 'prereg');
+    const early = await t.deposit({ amount: 60000, at: kst('2026-10-02T11:00:00') });
+    assert.equal(await t.match(early), 'unmatched');
+    // 가등록 입금 후 완등록 기간에 전체 금액/가등록 금액도 수동
+    for (const amount of [100000, 30000, 90000]) {
+      const d = await t.deposit({ amount, at: kst('2026-10-04T11:00:00') });
+      assert.equal(await t.match(d), 'unmatched', String(amount));
+    }
+    assert.equal((await t.row(id)).payment_state, 'prereg_paid');
+  });
+
+  test('경계 시각: 한국 시간 가등록 마감일 23:59:59 는 가등록, 다음 날 00:00:00 은 완등록', async () => {
+    const eventId = await t.preregEvent();
+    const a = await t.payment(eventId, t.ctx.hong);
+    const last = await t.deposit({ amount: 30000, at: kst('2026-10-02T23:59:59') });
+    assert.equal(await t.match(last), 'auto_matched');
+    assert.equal((await t.row(a)).payment_state, 'prereg_paid');
+
+    const b = await t.payment(eventId, t.ctx.kim);
+    const first = await t.deposit({ name: '김철수', amount: 30000, at: kst('2026-10-03T00:00:00') });
+    assert.equal(await t.match(first), 'unmatched'); // 완등록 기간에 가등록 입금액
+    const fullOk = await t.deposit({ name: '김철수', amount: 100000, at: kst('2026-10-03T00:00:00') });
+    assert.equal(await t.match(fullOk), 'auto_matched');
+    assert.equal((await t.row(b)).payment_state, 'full_paid');
+  });
+
+  test('입금일과 수신일이 서로 다른 기간이면 period_boundary 로 수동 처리한다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d = await t.deposit({
+      amount: 30000,
+      at: kst('2026-10-02T23:59:50'),
+      receivedAt: kst('2026-10-03T00:00:10'),
     });
+    assert.equal(await t.match(d), 'unmatched');
+    assert.equal((await t.dep(d)).match_reason, 'period_boundary');
+    assert.equal((await t.row(id)).payment_state, 'none');
+
+    // 같은 기간이면 입금 시각 기준으로 정상 매칭 (재매칭도 now() 가 아닌 입금 시각을 쓴다)
+    const same = await t.deposit({ amount: 30000, at: kst('2026-10-02T09:00:00'), receivedAt: kst('2026-10-02T09:00:05') });
+    assert.equal(await t.match(same), 'auto_matched');
   });
 
-  test('override below discount guard returns zero and remains manual', async () => {
-    const { rows: [event] } = await db.query(
-      `insert into public.events
-       (campus_id,title,amount,due_date,prereg_amount,prereg_discount,prereg_end_date)
-       values ($1,'조정',40000,'2026-10-31',10000,10000,'2026-10-02')
-       returning id`,
-      [kaist],
-    );
-    const { rows: [payment] } = await db.query(
-      `insert into public.event_payments (event_id,user_id,amount_override)
-       values ($1,$2,20000) returning id`,
-      [event.id, member],
-    );
-    const { rows } = await db.query(
-      `select * from public.get_event_payment_amount($1,$2,'2026-10-03'::date)`,
-      [event.id, payment.id],
-    );
-    assert.equal(rows[0].period, 'none');
-    assert.equal(rows[0].expected_amount, 0);
+  test('경계 입금이어도 가등록 이벤트와 무관한 후보는 영향받지 않는다', async () => {
+    await t.preregEvent();
+    const book = (await t.ctx.db.query(
+      `insert into public.textbooks (campus_id, title, price) values ($1, '교재', 10000) returning id`, [t.ctx.kaist])).rows[0].id;
+    await asUser(t.ctx.db, t.ctx.kim, 'select public.place_textbook_order($1::jsonb)', [JSON.stringify([{ textbook_id: book, quantity: 1 }])]);
+    const d = await t.deposit({ name: '김철수', amount: 10000, at: kst('2026-10-02T23:59:50'), receivedAt: kst('2026-10-03T00:00:10') });
+    assert.equal(await t.match(d), 'auto_matched');
   });
 
-  test('undo refuses balance-first and clears whole-total both slots', async () => {
-    const { rows: [event] } = await db.query(
-      `insert into public.events
-       (campus_id,title,amount,due_date,prereg_amount,prereg_discount,prereg_end_date)
-       values ($1,'undo',100000,'2026-10-31',30000,10000,'2026-10-02')
-       returning id`,
-      [kaist],
-    );
-    const { rows: [payment] } = await db.query(
-      `insert into public.event_payments (event_id,user_id)
-       values ($1,$2) returning id`,
-      [event.id, member],
-    );
-    await asUser(db, admin,
-      `select public.admin_set_event_payment_paid($1,'none','prereg_and_balance')`,
-      [payment.id]);
-    await asUser(db, admin,
-      `select public.admin_undo_event_payment_paid($1,'full_paid')`,
-      [payment.id]);
-    const { rows } = await db.query(
-      `select payment_state,is_paid,prereg_paid_at,prereg_deposit_id,
-              confirmed_deposit_id,paid_amount
-       from public.event_payments where id=$1`,
-      [payment.id],
-    );
-    assert.deepEqual(rows[0], {
-      payment_state: 'none',
-      is_paid: false,
-      prereg_paid_at: null,
-      prereg_deposit_id: null,
-      confirmed_deposit_id: null,
-      paid_amount: null,
-    });
+  test('개인 금액이 있는 회원은 가등록 기간 후보에서 제외되고, 완등록 기간에는 전체 금액으로 매칭된다', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong, 50000);
+    const early = await t.deposit({ amount: 30000, at: kst('2026-10-02T10:00:00') });
+    assert.equal(await t.match(early), 'unmatched');
+    const whole = await t.deposit({ amount: 40000, at: kst('2026-10-02T10:00:00') });
+    assert.equal(await t.match(whole), 'unmatched');
+    assert.equal((await t.row(id)).payment_state, 'none');
 
-    const { rows: [balanceEvent] } = await db.query(
-      `insert into public.events
-       (campus_id,title,amount,due_date,prereg_amount,prereg_discount,prereg_end_date)
-       values ($1,'잔금취소',100000,'2026-10-31',30000,10000,'2026-10-02')
-       returning id`,
-      [kaist],
-    );
-    const { rows: [balancePayment] } = await db.query(
-      `insert into public.event_payments (event_id,user_id)
-       values ($1,$2) returning id`,
-      [balanceEvent.id, member],
-    );
-    await asUser(db, admin,
-      `select public.admin_set_event_payment_paid($1,'none','prereg')`,
-      [balancePayment.id]);
-    await asUser(db, admin,
-      `select public.admin_set_event_payment_paid($1,'prereg_paid','balance')`,
-      [balancePayment.id]);
-    await asUser(db, admin,
-      `select public.admin_undo_event_payment_paid($1,'full_paid')`,
-      [balancePayment.id]);
-    const { rows: [balanceAfter] } = await db.query(
-      `select payment_state,is_paid,prereg_paid_at
-       from public.event_payments where id=$1`,
-      [balancePayment.id],
-    );
-    assert.deepEqual(balanceAfter, {
-      payment_state: 'prereg_paid',
-      is_paid: false,
-      prereg_paid_at: balanceAfter.prereg_paid_at,
-    });
+    const late = await t.deposit({ amount: 50000, at: kst('2026-10-04T10:00:00') });
+    assert.equal(await t.match(late), 'auto_matched');
+    assert.equal((await t.row(id)).paid_amount, 50000);
   });
 
-  test('CAS stale double confirm and member RPC denial', async () => {
-    const { rows: [event] } = await db.query(
-      `insert into public.events
-       (campus_id,title,amount,due_date,prereg_amount,prereg_discount,prereg_end_date)
-       values ($1,'CAS',100000,'2026-10-31',30000,10000,'2026-10-02')
-       returning id`,
-      [kaist],
-    );
-    const { rows: [payment] } = await db.query(
-      `insert into public.event_payments (event_id,user_id)
-       values ($1,$2) returning id`,
-      [event.id, member],
-    );
-    await asUser(db, admin,
-      `select public.admin_set_event_payment_paid($1,'none','prereg')`,
-      [payment.id]);
-    await assert.rejects(
-      asUser(db, admin,
-        `select public.admin_set_event_payment_paid($1,'none','prereg')`,
-        [payment.id]),
-      (e) => e.code === 'P0009',
-    );
-    await assert.rejects(
-      asUser(db, member,
-        `select public.admin_set_event_payment_paid($1,'none','prereg')`,
-        [payment.id]),
-      (e) => e.code === '42501',
+  test('개인 금액이 너무 낮으면 자동 매칭하지 않는다 (음수/0 방어)', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong, 5000); // 할인 총액이 음수
+    const d = await t.deposit({ amount: 5000, at: kst('2026-10-04T10:00:00') });
+    assert.equal(await t.match(d), 'unmatched');
+    const id2 = await t.payment(eventId, t.ctx.kim, 40000); // 잔금 0
+    const d2 = await t.deposit({ name: '김철수', amount: 40000, at: kst('2026-10-04T10:00:00') });
+    assert.equal(await t.match(d2), 'unmatched');
+    assert.equal((await t.row(id)).payment_state, 'none');
+    assert.equal((await t.row(id2)).payment_state, 'none');
+  });
+
+  test('교재와 가등록 이벤트가 둘 다 후보면 모호함', async () => {
+    await t.payment(await t.preregEvent(), t.ctx.hong);
+    const book = (await t.ctx.db.query(
+      `insert into public.textbooks (campus_id, title, price) values ($1, '교재', 30000) returning id`, [t.ctx.kaist])).rows[0].id;
+    await asUser(t.ctx.db, t.ctx.hong, 'select public.place_textbook_order($1::jsonb)', [JSON.stringify([{ textbook_id: book, quantity: 1 }])]);
+    const d = await t.deposit({ amount: 30000, at: kst('2026-10-02T10:00:00') });
+    assert.equal(await t.match(d), 'ambiguous');
+    assert.equal((await t.dep(d)).match_reason, 'cross_type_conflict');
+    assert.equal((await t.ctx.db.query('select count(*)::int c from public.event_payments where prereg_paid_at is not null')).rows[0].c, 0);
+  });
+
+  test('가등록 이벤트와 일반 이벤트가 둘 다 후보면 모호함', async () => {
+    await t.payment(await t.preregEvent(), t.ctx.hong);
+    await t.payment(await t.event({ title: '일반', amount: 30000 }), t.ctx.hong);
+    const d = await t.deposit({ amount: 30000, at: kst('2026-10-02T10:00:00') });
+    assert.equal(await t.match(d), 'ambiguous');
+    assert.equal((await t.dep(d)).match_reason, 'multiple_candidates');
+  });
+
+  test('가등록 이벤트 둘이 같은 입금액이면 모호함', async () => {
+    await t.payment(await t.preregEvent('MT1'), t.ctx.hong);
+    await t.payment(await t.preregEvent('MT2'), t.ctx.hong);
+    const d = await t.deposit({ amount: 30000, at: kst('2026-10-02T10:00:00') });
+    assert.equal(await t.match(d), 'ambiguous');
+    assert.equal((await t.dep(d)).match_reason, 'multiple_candidates');
+  });
+
+  test('같은 이름의 회원이 둘이면 모호함', async () => {
+    const twin = await createUser(t.ctx.db, { studentId: '20240009', name: '홍길동' });
+    const eventId = await t.preregEvent();
+    await t.payment(eventId, t.ctx.hong);
+    await t.payment(eventId, twin);
+    const d = await t.deposit({ amount: 30000, at: kst('2026-10-02T10:00:00') });
+    assert.equal(await t.match(d), 'ambiguous');
+    assert.equal((await t.ctx.db.query('select count(*)::int c from public.event_payments where prereg_paid_at is not null')).rows[0].c, 0);
+
+    // 대상이 한 명뿐이어도 승인된 동명이인이 있으면 검토로 보낸다 (기존 규칙)
+    const solo = await t.preregEvent('solo');
+    await t.ctx.db.query('delete from public.event_payments where event_id = $1', [eventId]);
+    await t.payment(solo, t.ctx.hong);
+    const d2 = await t.deposit({ amount: 30000, at: kst('2026-10-02T11:00:00') });
+    assert.equal(await t.match(d2), 'ambiguous');
+    assert.equal((await t.dep(d2)).match_reason, 'same_name_members');
+  });
+
+  test('같은 입금을 다시 매칭하려 하면 거절한다 (이중 확인)', async () => {
+    await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d = await t.deposit({ amount: 30000, at: kst('2026-10-02T10:00:00') });
+    assert.equal(await t.match(d), 'auto_matched');
+    await assert.rejects(t.match(d), /다시 매칭할 수 없는 상태/);
+  });
+
+  test('기존(가등록 없는) 이벤트는 날짜와 무관하게 금액이 맞으면 기존처럼 자동 확인한다', async () => {
+    const id = await t.payment(await t.event({ amount: 50000, due: '2026-10-31' }), t.ctx.hong);
+    const d = await t.deposit({ amount: 50000, at: kst('2026-12-24T10:00:00') });
+    assert.equal(await t.match(d), 'auto_matched');
+    const r = await t.row(id);
+    assert.equal(r.is_paid, true);
+    assert.equal(r.confirmed_deposit_id, d);
+    assert.equal((await t.dep(d)).match_reason, 'exact_event');
+  });
+
+  test('대상 제거: 가등록 입금이 기록된 행을 지우면 연결된 입금이 undone 으로 정리된다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d = await t.deposit({ amount: 30000, at: kst('2026-10-02T10:00:00') });
+    assert.equal(await t.match(d), 'auto_matched');
+    await t.ctx.db.query('delete from public.event_payments where id = $1', [id]);
+    assert.equal((await t.dep(d)).status, 'undone');
+
+    // 합산 입금 + 별도 입금(잔금) 모두 정리된다
+    const id2 = await t.payment(await t.preregEvent('MT2'), t.ctx.kim);
+    const d1 = await t.deposit({ name: '김철수', amount: 30000, at: kst('2026-10-01T10:00:00') });
+    const d2 = await t.deposit({ name: '김철수', amount: 60000, at: kst('2026-10-05T10:00:00') });
+    assert.equal(await t.match(d1), 'auto_matched');
+    assert.equal(await t.match(d2), 'auto_matched');
+    await t.ctx.db.query('delete from public.event_payments where id = $1', [id2]);
+    assert.equal((await t.dep(d1)).status, 'undone');
+    assert.equal((await t.dep(d2)).status, 'undone');
+  });
+
+  test('대상 제거: 가등록 이벤트에서 전액 확인된 행도 정리하고, 기존 이벤트의 삭제는 입금 상태를 유지한다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    const d = await t.deposit({ amount: 100000, at: kst('2026-10-20T10:00:00') });
+    assert.equal(await t.match(d), 'auto_matched');
+    await t.ctx.db.query('delete from public.event_payments where id = $1', [id]);
+    assert.equal((await t.dep(d)).status, 'undone');
+
+    const legacy = await t.payment(await t.event({ title: '일반', amount: 50000 }), t.ctx.kim);
+    const dl = await t.deposit({ name: '김철수', amount: 50000, at: kst('2026-10-20T10:00:00') });
+    assert.equal(await t.match(dl), 'auto_matched');
+    await t.ctx.db.query('delete from public.event_payments where id = $1', [legacy]);
+    assert.equal((await t.dep(dl)).status, 'auto_matched'); // 기존 동작: 삭제는 입금 상태를 유지
+  });
+});
+
+describe('권한', () => {
+  const t = setup();
+  beforeEach(() => t.init());
+
+  test('일반 회원은 RPC 를 실행할 수 없고 송금 상태/개인 금액/가등록 컬럼을 직접 쓸 수 없다', async () => {
+    const eventId = await t.preregEvent();
+    const id = await t.payment(eventId, t.ctx.hong);
+    const asHong = (sql, params) => asUser(t.ctx.db, t.ctx.hong, sql, params);
+    for (const sql of [
+      `select public.admin_set_event_payment_paid($1, 'none', 'prereg')`,
+      `select public.admin_undo_event_payment_paid($1, 'prereg_paid')`,
+      'select public.admin_set_event_payment_override($1, null, 1)',
+    ]) {
+      await assertRaises(asHong(sql, [id]), /찾을 수 없습니다/);
+    }
+    for (const col of [
+      'is_paid = true',
+      'amount_override = 1',
+      'prereg_paid_at = now()',
+      'prereg_paid_amount = 1',
+      'paid_amount = 1',
+      'paid_whole_total = true',
+      'prereg_deposit_id = null',
+    ]) {
+      await assertDenied(asHong(`update public.event_payments set ${col} where id = $1`, [id]));
+    }
+    // 이벤트 가등록 설정은 관리자만 (RLS 로 0행)
+    const r = await asHong('update public.events set prereg_amount = 1000 where id = $1', [eventId]);
+    assert.equal(r.affectedRows, 0);
+    assert.equal((await t.row(id)).payment_state, 'none');
+  });
+
+  test('관리자도 송금 상태/개인 금액 컬럼을 직접 쓸 수 없고 RPC 만 쓴다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    for (const col of ['is_paid = true', 'amount_override = 1', 'prereg_paid_at = now()', 'paid_amount = 1']) {
+      await assertDenied(asUser(t.ctx.db, t.ctx.admin, `update public.event_payments set ${col} where id = $1`, [id]));
+    }
+    // 대상 추가/삭제는 기존처럼 가능
+    const del = await asUser(t.ctx.db, t.ctx.admin, 'delete from public.event_payments where id = $1', [id]);
+    assert.equal(del.affectedRows, 1);
+  });
+
+  test('다른 캠퍼스 관리자는 RPC 로 이 이벤트의 송금을 바꿀 수 없다', async () => {
+    const id = await t.payment(await t.preregEvent(), t.ctx.hong);
+    await createCampus(t.ctx.db, { code: 'snu' });
+    const snuAdmin = await createUser(t.ctx.db, { studentId: '20230001', name: 'SNU 관리자', role: 'campus_admin', campus: 'snu' });
+    for (const sql of [
+      `select public.admin_set_event_payment_paid($1, 'none', 'prereg')`,
+      `select public.admin_undo_event_payment_paid($1, 'prereg_paid')`,
+      'select public.admin_set_event_payment_override($1, null, 1)',
+    ]) {
+      await assertRaises(asUser(t.ctx.db, snuAdmin, sql, [id]), /찾을 수 없습니다/);
+    }
+    assert.equal((await t.row(id)).payment_state, 'none');
+  });
+
+  test('private 보조 함수는 API 롤이 직접 실행할 수 없다', async () => {
+    await assertDenied(asUser(t.ctx.db, t.ctx.admin,
+      `select private.apply_event_payment('00000000-0000-0000-0000-000000000000', 'full', null, 1)`));
+    await assertDenied(asUser(t.ctx.db, t.ctx.admin,
+      `select private.event_auto_match_type('00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000', current_date, 1)`));
+  });
+});
+
+describe('요약 뷰', () => {
+  const t = setup();
+  beforeEach(() => t.init());
+
+  test('가등록 없는 이벤트는 기존 계산과 같다 (완납 금액 기록이 없는 옛 행, 개인 금액 포함)', async () => {
+    const eventId = await t.event({ amount: 50000 });
+    const a = await t.payment(eventId, t.ctx.hong);
+    const b = await t.payment(eventId, t.ctx.kim, 20000);
+    const user3 = await createUser(t.ctx.db, { studentId: '20240003', name: '이영희' });
+    await t.payment(eventId, user3);
+    // 옛 행: is_paid 만 true, paid_amount 없음
+    await t.ctx.db.query('update public.event_payments set is_paid = true where id = any($1::uuid[])', [[a, b]]);
+    const { rows: [s] } = await t.ctx.db.query('select * from public.event_payment_summaries where event_id = $1', [eventId]);
+    assert.equal(s.target_count, 3);
+    assert.equal(s.paid_count, 2);
+    assert.equal(Number(s.collected_amount), 70000);
+    assert.equal(Number(s.expected_amount), 120000);
+    assert.equal(Number(s.collected_amount_v2), 70000);
+    assert.equal(s.prereg_count, 0);
+    assert.equal(Number(s.prereg_collected), 0);
+    assert.equal(s.balance_paid_count, 0);
+    assert.equal(s.full_paid_count, 2);
+  });
+
+  test('가등록 없는 이벤트도 RPC 로 확인하면 기존 컬럼은 변함이 없다', async () => {
+    const eventId = await t.event({ amount: 50000 });
+    const a = await t.payment(eventId, t.ctx.hong);
+    await t.payment(eventId, t.ctx.kim);
+    await t.cash(a, 'none', 'full');
+    const { rows: [s] } = await t.ctx.db.query('select * from public.event_payment_summaries where event_id = $1', [eventId]);
+    assert.deepEqual(
+      [s.target_count, s.paid_count, Number(s.collected_amount), Number(s.expected_amount)],
+      [2, 1, 50000, 100000],
     );
   });
 
-  test('old event summary semantics stay unchanged', async () => {
-    const { rows: [event] } = await db.query(
-      `insert into public.events (campus_id,title,amount,due_date)
-       values ($1,'legacy',50000,'2026-10-31') returning id`,
-      [kaist],
-    );
-    const { rows: [payment] } = await db.query(
-      `insert into public.event_payments (event_id,user_id,is_paid,paid_amount)
-       values ($1,$2,true,50000) returning id`,
-      [event.id, member],
-    );
-    const { rows } = await db.query(
-      `select target_count,paid_count,collected_amount,expected_amount
-       from public.event_payment_summaries where event_id=$1`,
-      [event.id],
-    );
-    assert.deepEqual(rows[0], {
-      target_count: 1,
-      paid_count: 1,
-      collected_amount: '50000',
-      expected_amount: '50000',
-    });
+  test('가등록 이벤트: 가등록/잔금/합산/전액 입금 합계가 기록 기준으로 집계된다', async () => {
+    const eventId = await t.preregEvent();
+    const users = [t.ctx.hong, t.ctx.kim];
+    for (const [i, name] of ['이영희', '박민수', '최수진'].entries()) {
+      users.push(await createUser(t.ctx.db, { studentId: `2024010${i}`, name }));
+    }
+    const [p1, p2, p3, p4, p5] = await Promise.all(users.map((u) => t.payment(eventId, u)));
+    await t.cash(p1, 'none', 'prereg'); // 가등록만
+    await t.cash(p2, 'none', 'prereg'); // 가등록 + 잔금
+    await t.cash(p2, 'prereg_paid', 'balance');
+    await t.cash(p3, 'none', 'prereg_and_balance'); // 합산
+    await t.cash(p4, 'none', 'full'); // 전액
+    void p5; // 미입금
+
+    const { rows: [s] } = await t.ctx.db.query('select * from public.event_payment_summaries where event_id = $1', [eventId]);
+    assert.equal(s.target_count, 5);
+    assert.equal(s.paid_count, 3);
+    assert.equal(s.prereg_count, 3); // p1 p2 p3
+    assert.equal(Number(s.prereg_collected), 90000);
+    assert.equal(s.balance_paid_count, 2); // p2 p3
+    assert.equal(s.full_paid_count, 1); // p4
+    // 수금: p1 30000 + p2 90000 + p3 90000 + p4 100000
+    assert.equal(Number(s.collected_amount), 310000);
+    assert.equal(Number(s.collected_amount_v2), 310000);
+    // 기대: 가등록 경험자 3명 90000, 나머지 2명 100000
+    assert.equal(Number(s.expected_amount), 470000);
   });
 
-  test('removing prereg target clears dangling deposit status', async () => {
-    const { rows: [event] } = await db.query(
-      `insert into public.events
-       (campus_id,title,amount,due_date,prereg_amount,prereg_discount,prereg_end_date)
-       values ($1,'delete',100000,'2026-10-31',30000,10000,'2026-10-02')
-       returning id`,
-      [kaist],
-    );
-    const { rows: [payment] } = await db.query(
-      `insert into public.event_payments
-       (event_id,user_id,prereg_paid_at,prereg_paid_amount)
-       values ($1,$2,now(),30000) returning id`,
-      [event.id, member],
-    );
-    const { rows: [deposit] } = await db.query(
-      `insert into public.bank_deposits
-       (campus_id,dedupe_key,raw_hash,bank_code,status,depositor_name,amount,deposited_at,received_at)
-       values ($1,'prereg-delete','${'a'.repeat(64)}','toss','auto_matched','회원',30000,now(),now())
-       returning id`,
-      [kaist],
-    );
-    await db.query(
-      `update public.event_payments set prereg_deposit_id=$2 where id=$1`,
-      [payment.id, deposit.id],
-    );
-    await db.query(`delete from public.event_payments where id=$1`, [payment.id]);
-    const { rows } = await db.query(
-      `select status from public.bank_deposits where id=$1`,
-      [deposit.id],
-    );
-    assert.equal(rows[0].status, 'undone');
+  test('summaries 뷰의 기존 컬럼 순서가 유지된다 (새 컬럼은 끝에만)', async () => {
+    const { rows } = await t.ctx.db.query(
+      `select attname from pg_attribute
+       where attrelid = 'public.event_payment_summaries'::regclass and attnum > 0 and not attisdropped
+       order by attnum`);
+    assert.deepEqual(rows.map((r) => r.attname), [
+      'event_id', 'target_count', 'paid_count', 'collected_amount', 'expected_amount',
+      'prereg_count', 'prereg_collected', 'balance_paid_count', 'full_paid_count', 'collected_amount_v2',
+    ]);
   });
 });

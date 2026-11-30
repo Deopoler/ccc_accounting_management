@@ -1,0 +1,407 @@
+{
+  "events": {
+    "prereg": {
+      "amount": 100000,
+      "preregAmount": 30000,
+      "preregDiscount": 10000,
+      "preregEndDate": "2026-10-02",
+      "dueDate": "2026-10-31"
+    },
+    "plain": {
+      "amount": 50000,
+      "dueDate": "2026-10-31"
+    }
+  },
+  "cases": [
+    {
+      "name": "가등록 마감 전날",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": null,
+      "date": "2026-10-01",
+      "depositAmount": null,
+      "expect": {
+        "period": "prereg",
+        "payableType": "prereg",
+        "expectedAmount": 30000,
+        "remaining": 30000
+      }
+    },
+    {
+      "name": "가등록 마감일 당일은 가등록 기간",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": null,
+      "date": "2026-10-02",
+      "depositAmount": null,
+      "expect": {
+        "period": "prereg",
+        "payableType": "prereg",
+        "expectedAmount": 30000,
+        "remaining": 30000
+      }
+    },
+    {
+      "name": "마감 다음 날부터 완등록 기간",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": null,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 100000,
+        "remaining": 100000
+      }
+    },
+    {
+      "name": "완등록 마감일 당일",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": null,
+      "date": "2026-10-31",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 100000,
+        "remaining": 100000
+      }
+    },
+    {
+      "name": "완등록 마감 이후에도 완등록 기간",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": null,
+      "date": "2026-11-05",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 100000,
+        "remaining": 100000
+      }
+    },
+    {
+      "name": "입금일을 모르면 기간 없음",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": null,
+      "date": null,
+      "depositAmount": null,
+      "expect": {
+        "period": "none",
+        "payableType": "full",
+        "expectedAmount": 100000,
+        "remaining": 100000
+      }
+    },
+    {
+      "name": "가등록 기간에 할인 총액을 입금하면 합산",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": null,
+      "date": "2026-10-02",
+      "depositAmount": 90000,
+      "expect": {
+        "period": "prereg",
+        "payableType": "prereg_and_balance",
+        "expectedAmount": 90000,
+        "remaining": 90000
+      }
+    },
+    {
+      "name": "완등록 기간에 할인 총액은 합산이 아니다",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": null,
+      "date": "2026-10-03",
+      "depositAmount": 90000,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 100000,
+        "remaining": 100000
+      }
+    },
+    {
+      "name": "가등록 기간에 가등록 입금액",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": null,
+      "date": "2026-10-02",
+      "depositAmount": 30000,
+      "expect": {
+        "period": "prereg",
+        "payableType": "prereg",
+        "expectedAmount": 30000,
+        "remaining": 30000
+      }
+    },
+    {
+      "name": "가등록 입금 후 마감일 당일은 잔금(기간은 prereg)",
+      "event": "prereg",
+      "state": "prereg_paid",
+      "preregSlot": true,
+      "override": null,
+      "date": "2026-10-02",
+      "depositAmount": null,
+      "expect": {
+        "period": "prereg",
+        "payableType": "balance",
+        "expectedAmount": 60000,
+        "remaining": 60000
+      }
+    },
+    {
+      "name": "가등록 입금 후 완등록 기간 잔금",
+      "event": "prereg",
+      "state": "prereg_paid",
+      "preregSlot": true,
+      "override": null,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "balance",
+        "expectedAmount": 60000,
+        "remaining": 60000
+      }
+    },
+    {
+      "name": "가등록 입금 후 입금일을 모르면 기간 없음",
+      "event": "prereg",
+      "state": "prereg_paid",
+      "preregSlot": true,
+      "override": null,
+      "date": null,
+      "depositAmount": null,
+      "expect": {
+        "period": "none",
+        "payableType": "balance",
+        "expectedAmount": 60000,
+        "remaining": 60000
+      }
+    },
+    {
+      "name": "가등록을 거쳐 완납하면 할인 총액이 기대 금액",
+      "event": "prereg",
+      "state": "full_paid",
+      "preregSlot": true,
+      "override": null,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 90000,
+        "remaining": 0
+      }
+    },
+    {
+      "name": "가등록 없이 완납하면 전체 금액이 기대 금액",
+      "event": "prereg",
+      "state": "full_paid",
+      "preregSlot": false,
+      "override": null,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 100000,
+        "remaining": 0
+      }
+    },
+    {
+      "name": "개인 금액이 있어도 가등록 입금액은 그대로",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": 50000,
+      "date": "2026-10-02",
+      "depositAmount": null,
+      "expect": {
+        "period": "prereg",
+        "payableType": "prereg",
+        "expectedAmount": 30000,
+        "remaining": 30000
+      }
+    },
+    {
+      "name": "개인 금액 기준 할인 총액은 합산",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": 50000,
+      "date": "2026-10-02",
+      "depositAmount": 40000,
+      "expect": {
+        "period": "prereg",
+        "payableType": "prereg_and_balance",
+        "expectedAmount": 40000,
+        "remaining": 40000
+      }
+    },
+    {
+      "name": "개인 금액은 완등록 기간 전체 금액",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": 50000,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 50000,
+        "remaining": 50000
+      }
+    },
+    {
+      "name": "개인 금액 기준 잔금",
+      "event": "prereg",
+      "state": "prereg_paid",
+      "preregSlot": true,
+      "override": 50000,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "balance",
+        "expectedAmount": 10000,
+        "remaining": 10000
+      }
+    },
+    {
+      "name": "개인 금액이 낮아 잔금이 0이면 기대 금액 0",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": 40000,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 0,
+        "remaining": 0
+      }
+    },
+    {
+      "name": "개인 금액이 할인보다 낮으면 기대 금액 0",
+      "event": "prereg",
+      "state": "none",
+      "preregSlot": false,
+      "override": 5000,
+      "date": "2026-10-02",
+      "depositAmount": null,
+      "expect": {
+        "period": "prereg",
+        "payableType": "prereg",
+        "expectedAmount": 0,
+        "remaining": 0
+      }
+    },
+    {
+      "name": "가등록 입금 후 잔금이 0 이하면 기대 금액 0",
+      "event": "prereg",
+      "state": "prereg_paid",
+      "preregSlot": true,
+      "override": 40000,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "balance",
+        "expectedAmount": 0,
+        "remaining": 0
+      }
+    },
+    {
+      "name": "완납은 잔금이 0 이하여도 기록 기준 기대 금액",
+      "event": "prereg",
+      "state": "full_paid",
+      "preregSlot": true,
+      "override": 40000,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 30000,
+        "remaining": 0
+      }
+    },
+    {
+      "name": "가등록 없는 이벤트는 전체 금액",
+      "event": "plain",
+      "state": "none",
+      "preregSlot": false,
+      "override": null,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 50000,
+        "remaining": 50000
+      }
+    },
+    {
+      "name": "가등록 없는 이벤트 입금일을 모르면 기간 없음",
+      "event": "plain",
+      "state": "none",
+      "preregSlot": false,
+      "override": null,
+      "date": null,
+      "depositAmount": null,
+      "expect": {
+        "period": "none",
+        "payableType": "full",
+        "expectedAmount": 50000,
+        "remaining": 50000
+      }
+    },
+    {
+      "name": "가등록 없는 이벤트 완납",
+      "event": "plain",
+      "state": "full_paid",
+      "preregSlot": false,
+      "override": null,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 50000,
+        "remaining": 0
+      }
+    },
+    {
+      "name": "가등록 없는 이벤트 개인 금액",
+      "event": "plain",
+      "state": "none",
+      "preregSlot": false,
+      "override": 20000,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 20000,
+        "remaining": 20000
+      }
+    }
+  ]
+}

@@ -179,20 +179,24 @@ describe('캠퍼스 간 격리', () => {
       ['update public.textbook_orders set is_shipped = true where id = $1', [kOrder]],
       [`update public.textbook_orders set status = 'paid' where id = $1`, [kOrder]],
       ['update public.profiles set is_approved = false where id = $1', [kMember]],
-      ['update public.event_payments set is_paid = true where event_id = $1', [kEvent]],
     ]) {
       const r = await asUser(db, sAdmin, sql, params);
       assert.equal(r.affectedRows, 0, sql);
     }
+    // 송금 여부는 RPC 로만 바꾼다: 직접 UPDATE 는 막혀 있고, RPC 는 다른 캠퍼스 대상을 찾지 못한다.
+    await assertDenied(asUser(db, sAdmin, 'update public.event_payments set is_paid = true where event_id = $1', [kEvent]));
     await assertRaises(
       asUser(db, sAdmin, 'select public.admin_set_textbook_received($1, true)', [kOrder]),
       /찾을 수 없습니다/,
     );
-    await assertRaises(
-      asUser(db, sAdmin, `select public.admin_set_event_payment_paid($1, 'none', 'full')`,
-        [(await db.query('select id from public.event_payments where event_id=$1 limit 1', [kEvent])).rows[0]?.id ?? '00000000-0000-0000-0000-000000000000']),
-      /찾을 수 없습니다/,
-    );
+    const { rows: [kPayment] } = await db.query('select id from public.event_payments where event_id = $1 limit 1', [kEvent]);
+    for (const sql of [
+      `select public.admin_set_event_payment_paid($1, 'none', 'full')`,
+      `select public.admin_undo_event_payment_paid($1, 'full_paid')`,
+      'select public.admin_set_event_payment_override($1, null, 1000)',
+    ]) {
+      await assertRaises(asUser(db, sAdmin, sql, [kPayment.id]), /찾을 수 없습니다/);
+    }
   });
 
   test('캠퍼스 관리자는 다른 캠퍼스에 교재 / 이벤트 / 카테고리를 만들 수 없다', async () => {

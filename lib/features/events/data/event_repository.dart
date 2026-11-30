@@ -92,37 +92,52 @@ class EventRepository {
     return list;
   }
 
-  /// 송금 여부 변경. 확인 시각/확인자는 DB 트리거가 기록한다.
-  Future<void> setPaid(String paymentId, {required bool isPaid}) {
-    if (isPaid) {
-      return _client.rpc<void>('admin_set_event_payment_paid', params: {
-        'p_payment_id': paymentId,
-        'p_expected_state': 'none',
-        'p_payment_type': 'full',
-      });
-    }
-    return _client.rpc<void>('admin_undo_event_payment_paid', params: {
-      'p_payment_id': paymentId,
-      'p_expected_state': 'full_paid',
-    });
-  }
+  /// 송금 여부 변경(가등록이 없는 이벤트의 전액 확인/해제). 확인 시각/확인자는 DB 트리거가 기록한다.
+  Future<void> setPaid(String paymentId, {required bool isPaid}) => isPaid
+      ? confirmPayment(paymentId, expectedState: EventPaymentState.none)
+      : undoPayment(paymentId, expectedState: EventPaymentState.fullPaid);
+
+  /// 현금 등으로 직접 확인한다. [expectedState] 는 화면이 본 현재 상태이고, 다르면(다른 관리자가 먼저 바꿈) 실패한다.
+  Future<void> confirmPayment(
+    String paymentId, {
+    required EventPaymentState expectedState,
+    EventPayType type = EventPayType.full,
+  }) => _rpc('admin_set_event_payment_paid', {
+    'p_payment_id': paymentId,
+    'p_expected_state': expectedState.wire,
+    'p_payment_type': type.wire,
+  }, staleMessage: '송금 상태가 변경되었습니다. 새로고침 후 다시 시도해 주세요.');
+
+  /// 확인을 되돌린다. 완납은 잔금(합산이면 가등록까지), 가등록 입금 상태는 가등록을 해제한다.
+  Future<void> undoPayment(
+    String paymentId, {
+    required EventPaymentState expectedState,
+  }) => _rpc('admin_undo_event_payment_paid', {
+    'p_payment_id': paymentId,
+    'p_expected_state': expectedState.wire,
+  }, staleMessage: '송금 상태가 변경되었습니다. 새로고침 후 다시 시도해 주세요.');
 
   /// 이 회원에게만 적용할 금액. null 이면 이벤트 기본 금액으로 되돌린다.
   Future<void> setAmountOverride(
     String paymentId,
     int? oldAmount,
     int? amount,
-  ) async {
+  ) => _rpc('admin_set_event_payment_override', {
+    'p_payment_id': paymentId,
+    'p_old_amount': oldAmount,
+    'p_amount': amount,
+  }, staleMessage: '회원 금액이 변경되었습니다. 새로고침 후 다시 시도해 주세요.');
+
+  /// 서버 RPC 호출. 비교-후-쓰기(CAS) 실패(P0009)는 사용자 메시지로 바꾼다.
+  Future<void> _rpc(
+    String name,
+    Map<String, dynamic> params, {
+    required String staleMessage,
+  }) async {
     try {
-      await _client.rpc<void>('admin_set_event_payment_override', params: {
-        'p_payment_id': paymentId,
-        'p_old_amount': oldAmount,
-        'p_amount': amount,
-      });
+      await _client.rpc<void>(name, params: params);
     } on PostgrestException catch (e) {
-      if (e.code == 'P0009') {
-        throw const AppException('회원 금액이 변경되었습니다. 새로고침 후 다시 시도해 주세요.');
-      }
+      if (e.code == 'P0009') throw AppException(staleMessage);
       rethrow;
     }
   }

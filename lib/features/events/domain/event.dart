@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import '../../textbooks/domain/order_round.dart';
 
 class Event {
@@ -155,19 +157,37 @@ class EventMember {
   final String name;
 }
 
+/// 송금 대상의 입금 상태. 서버 event_payments.payment_state 와 같다.
 enum EventPaymentState {
-  none,
-  preregPaid,
-  fullPaid;
+  none('none'),
+  preregPaid('prereg_paid'),
+  fullPaid('full_paid');
 
-  static EventPaymentState? parse(Object? value) => switch (value) {
-        'none' => EventPaymentState.none,
-        'prereg_paid' => EventPaymentState.preregPaid,
-        'full_paid' => EventPaymentState.fullPaid,
-        _ => null,
-      };
+  const EventPaymentState(this.wire);
+
+  final String wire;
+
+  static EventPaymentState? parse(Object? value) {
+    for (final state in values) {
+      if (state.wire == value) return state;
+    }
+    return null;
+  }
 }
 
+/// 관리자가 확인하는 지불 유형. 서버 admin_set_event_payment_paid 의 p_payment_type.
+enum EventPayType {
+  prereg('prereg'),
+  balance('balance'),
+  full('full'),
+  preregAndBalance('prereg_and_balance');
+
+  const EventPayType(this.wire);
+
+  final String wire;
+}
+
+/// 서버 get_event_payment_amount 의 결과(기간 / 지불 유형 / 기대 금액 / 남은 금액).
 class EventAmountResult {
   const EventAmountResult({
     required this.period,
@@ -176,7 +196,10 @@ class EventAmountResult {
     required this.remaining,
   });
 
+  /// 'prereg' | 'full' | 'none'(입금일을 모름)
   final String period;
+
+  /// 'prereg' | 'balance' | 'full' | 'prereg_and_balance'
   final String payableType;
   final int expectedAmount;
   final int remaining;
@@ -192,13 +215,19 @@ class EventPayment {
     this.confirmedBy,
     this.confirmedDepositId,
     this.amountOverride,
-    this.paymentState,
+    EventPaymentState? paymentState,
     this.preregPaidAt,
     this.preregPaidAmount,
     this.paidAmount,
     this.preregDepositId,
     this.member,
-  });
+  }) : paymentState =
+           paymentState ??
+           (isPaid
+               ? EventPaymentState.fullPaid
+               : preregPaidAt != null
+               ? EventPaymentState.preregPaid
+               : EventPaymentState.none);
 
   factory EventPayment.fromJson(Map<String, dynamic> json) {
     final profile = json['member'] as Map<String, dynamic>?;
@@ -241,9 +270,15 @@ class EventPayment {
 
   /// 이 회원에게만 적용되는 금액. null 이면 이벤트 기본 금액.
   final int? amountOverride;
-  final EventPaymentState? paymentState;
+
+  /// 서버 값. 옛 응답(payment_state 없음)이면 is_paid / prereg_paid_at 으로 정한다.
+  final EventPaymentState paymentState;
   final DateTime? preregPaidAt;
+
+  /// 가등록 입금으로 기록된 금액(가등록 입금 전이면 null).
   final int? preregPaidAmount;
+
+  /// 완납으로 기록된 총 납부액. 옛 행은 null (이때는 [amountFor] 로 대신한다).
   final int? paidAmount;
   final String? preregDepositId;
   final EventMember? member;
@@ -257,76 +292,65 @@ class EventPayment {
   /// 실제로 내야 하는 금액.
   int amountFor(Event event) => amountOverride ?? event.amount;
 
-  EventAmountResult amountAt(Event event, DateTime depositDate) {
-    if (!event.hasPrereg) {
-      final full = amountFor(event);
-      return EventAmountResult(
-        period: 'full',
-        payableType: 'full',
-        expectedAmount: full,
-        remaining: isPaid ? 0 : full,
-      );
-    }
-
+  /// 서버 get_event_payment_amount 와 같은 규칙. [depositDate] 는 Asia/Seoul 달력 날짜(시각은 무시).
+  /// [depositAmount] 가 가등록 기간의 할인 총액과 같으면 합산(prereg_and_balance)으로 본다.
+  EventAmountResult amountAt(
+    Event event,
+    DateTime? depositDate, {
+    int? depositAmount,
+  }) {
     final full = amountFor(event);
-    final discounted = full - event.preregDiscount!;
-    final balance = discounted - event.preregAmount!;
-    if (full <= 0 || discounted <= 0 || balance <= 0) {
-      return const EventAmountResult(
-        period: 'none',
+    final isFullPaid = paymentState == EventPaymentState.fullPaid;
+    if (!event.hasPrereg) {
+      return EventAmountResult(
+        period: depositDate == null ? 'none' : 'full',
         payableType: 'full',
-        expectedAmount: 0,
-        remaining: 0,
+        expectedAmount: full,
+        remaining: isFullPaid ? 0 : full,
       );
     }
 
-    final depositDay = DateTime(depositDate.year, depositDate.month, depositDate.day);
-    final preregEndDay = DateTime(
-      event.preregEndDate!.year,
-      event.preregEndDate!.month,
-      event.preregEndDate!.day,
-    );
-    final period = depositDay.isBefore(preregEndDay) ||
-            depositDay.isAtSameMomentAs(preregEndDay)
-        ? 'prereg'
-        : 'full';
-    final state = paymentState ??
-        (isPaid
-            ? EventPaymentState.fullPaid
-            : preregPaidAt != null
-                ? EventPaymentState.preregPaid
-                : EventPaymentState.none);
-    if (state == EventPaymentState.fullPaid) {
-      return EventAmountResult(
-        period: period,
-        payableType: 'full',
-        expectedAmount: full,
-        remaining: 0,
-      );
+    final prereg = event.preregAmount!;
+    final discounted = full - event.preregDiscount!;
+    final balance = discounted - prereg;
+    final period = depositDate == null
+        ? 'none'
+        : _dateOnly(depositDate).isAfter(_dateOnly(event.preregEndDate!))
+        ? 'full'
+        : 'prereg';
+
+    String payableType;
+    int expected;
+    int remaining;
+    if (isFullPaid) {
+      payableType = 'full';
+      expected = preregPaidAt != null ? discounted : full;
+      remaining = 0;
+    } else if (paymentState == EventPaymentState.preregPaid) {
+      payableType = 'balance';
+      expected = remaining = balance;
+    } else if (period == 'prereg' && balance > 0 && depositAmount == discounted) {
+      payableType = 'prereg_and_balance';
+      expected = remaining = discounted;
+    } else if (period == 'prereg') {
+      payableType = 'prereg';
+      expected = remaining = prereg;
+    } else {
+      payableType = 'full';
+      expected = remaining = full;
     }
-    if (state == EventPaymentState.preregPaid) {
-      return EventAmountResult(
-        period: period,
-        payableType: 'balance',
-        expectedAmount: balance,
-        remaining: balance,
-      );
-    }
-    if (period == 'prereg') {
-      return EventAmountResult(
-        period: period,
-        payableType: 'prereg',
-        expectedAmount: event.preregAmount!,
-        remaining: event.preregAmount!,
-      );
+    if (balance <= 0 && !isFullPaid) {
+      expected = remaining = 0;
     }
     return EventAmountResult(
       period: period,
-      payableType: 'full',
-      expectedAmount: full,
-      remaining: full,
+      payableType: payableType,
+      expectedAmount: expected,
+      remaining: remaining,
     );
   }
+
+  static DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
   EventPayment copyWith({
     bool? isPaid,
@@ -345,10 +369,10 @@ class EventPayment {
       amountOverride: amountOverride == null
           ? this.amountOverride
           : amountOverride(),
-      paymentState: paymentState ?? this.paymentState,
+      paymentState: paymentState ?? (isPaid == null ? this.paymentState : null),
       preregPaidAt: preregPaidAt,
       preregPaidAmount: preregPaidAmount,
-      paidAmount: paidAmount,
+      paidAmount: paid ? paidAmount : null,
       preregDepositId: preregDepositId,
       member: member,
     );
@@ -381,12 +405,17 @@ class EventSummary {
     var expected = 0;
     var count = 0;
     for (final p in payments) {
-      final amount = p.amountFor(event);
+      final full = p.amountFor(event);
       count++;
-      expected += amount;
+      // 서버 event_payment_summaries 와 같다: 가등록 이벤트는 기록된 납부액과 할인 적용 후 기대액.
+      expected += event.hasPrereg && p.preregPaidAt != null
+          ? max(full - event.preregDiscount!, 0)
+          : full;
       if (p.isPaid) {
         paid++;
-        collected += amount;
+        collected += event.hasPrereg ? (p.paidAmount ?? full) : full;
+      } else if (event.hasPrereg) {
+        collected += p.preregPaidAmount ?? 0;
       }
     }
     return EventSummary(

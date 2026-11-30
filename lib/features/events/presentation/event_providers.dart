@@ -98,7 +98,14 @@ class EventPaymentsNotifier extends AsyncNotifier<List<EventPayment>> {
     if (current == null) return;
     state = AsyncData([
       for (final p in current)
-        p.id == paymentId ? p.copyWith(isPaid: isPaid) : p,
+        p.id == paymentId
+            ? p.copyWith(
+                isPaid: isPaid,
+                paymentState: isPaid
+                    ? EventPaymentState.fullPaid
+                    : EventPaymentState.none,
+              )
+            : p,
     ]);
   }
 

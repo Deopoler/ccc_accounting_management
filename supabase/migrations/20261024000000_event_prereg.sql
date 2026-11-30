@@ -1,42 +1,80 @@
+-- =============================================================================
+-- 이벤트 가등록(가등록 -> 완등록)
+--
+--   * events: prereg_amount(가등록 입금액) / prereg_discount(가등록 할인) / prereg_end_date(가등록 마감일)
+--     세 값은 모두 null 이거나 모두 값이 있어야 한다. 값이 없으면 기존 이벤트와 똑같이 동작한다.
+--   * event_payments: 가등록 입금 슬롯(prereg_*)과 기록된 총 납부액(paid_amount)을 추가한다.
+--     is_paid / confirmed_deposit_id 는 기존대로 "완납"과 그 입금을 뜻한다.
+--       payment_state = full_paid(is_paid) > prereg_paid(가등록 입금만) > none
+--     할인이 적용된 회원 = prereg_paid_at 이 있는 회원. 합산 입금(가등록+잔금 한 번에)은
+--     두 슬롯을 같은 입금으로 채우고 paid_whole_total 을 켠다.
+--   * 금액 규칙은 get_event_payment_amount 하나가 정한다(Dart 미러: lib/features/events/domain/event.dart).
+--   * 송금 상태/개인 금액 변경은 관리자 RPC 로만 가능하다(CAS, 실패 시 P0009).
+--
+-- 잠금 순서(전 구간 공통): 캠퍼스 매칭 advisory lock -> textbook_orders(id순) -> event_payments(id순) -> bank_deposits.
+-- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- events
+-- -----------------------------------------------------------------------------
 alter table public.events
   add column prereg_amount integer,
   add column prereg_discount integer,
   add column prereg_end_date date;
 
 alter table public.events
-  add constraint events_prereg_all_or_none
-    check (
-      (prereg_amount is null and prereg_discount is null and prereg_end_date is null)
-      or (prereg_amount is not null and prereg_discount is not null and prereg_end_date is not null)
-    ),
-  add constraint events_prereg_discount
-    check (prereg_discount is null or (prereg_discount >= 0 and prereg_discount < amount)),
-  add constraint events_prereg_amount
-    check (prereg_amount is null or prereg_amount > 0),
-  add constraint events_prereg_end_before_due
-    check (
-      prereg_end_date is null
-      or (due_date is not null and prereg_end_date < due_date)
-    );
+  add constraint events_prereg_all_or_none check (
+    (prereg_amount is null and prereg_discount is null and prereg_end_date is null)
+    or (prereg_amount is not null and prereg_discount is not null and prereg_end_date is not null)
+  ),
+  add constraint events_prereg_discount check (
+    prereg_discount is null or (prereg_discount >= 0 and prereg_discount < amount)
+  ),
+  -- 잔금(amount - discount - prereg_amount)은 항상 0보다 커야 한다.
+  add constraint events_prereg_amount check (
+    prereg_amount is null or (prereg_amount > 0 and prereg_amount < amount - prereg_discount)
+  ),
+  add constraint events_prereg_end_before_due check (
+    prereg_end_date is null or (due_date is not null and prereg_end_date < due_date)
+  );
 
-alter table public.events
-  add constraint events_prereg_balance
-    check (
-      prereg_amount is null
-      or (
-        prereg_amount < amount - prereg_discount
-        and amount - prereg_discount - prereg_amount > 0
-      )
-    );
+grant insert (prereg_amount, prereg_discount, prereg_end_date),
+      update (prereg_amount, prereg_discount, prereg_end_date)
+  on public.events to authenticated;
 
+-- 가등록 입금이 기록된 뒤에는 가등록 설정을 끌 수 없다(기록된 가등록 상태가 설명되지 않게 된다).
+create function private.guard_event_prereg_off()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if exists (
+    select 1 from public.event_payments
+    where event_id = old.id and prereg_paid_at is not null
+  ) then
+    raise exception '가등록 입금이 기록된 이벤트는 가등록 설정을 끌 수 없습니다.';
+  end if;
+  return new;
+end;
+$$;
+
+create trigger events_guard_prereg_off
+  before update of prereg_amount on public.events
+  for each row
+  when (old.prereg_amount is not null and new.prereg_amount is null)
+  execute function private.guard_event_prereg_off();
+
+-- -----------------------------------------------------------------------------
+-- event_payments
+-- -----------------------------------------------------------------------------
 alter table public.event_payments
   add column prereg_deposit_id uuid references public.bank_deposits (id) on delete set null,
   add column prereg_paid_at timestamptz,
   add column prereg_confirmed_by uuid references public.profiles (id) on delete set null,
-  add column prereg_paid_amount integer
-    check (prereg_paid_amount is null or prereg_paid_amount > 0),
-  add column paid_amount integer
-    check (paid_amount is null or paid_amount > 0),
+  add column prereg_paid_amount integer check (prereg_paid_amount is null or prereg_paid_amount > 0),
+  -- 완납으로 기록된 총 납부액. 레거시 행은 null (coalesce(amount_override, events.amount) 로 대체).
+  add column paid_amount integer check (paid_amount is null or paid_amount >= 0),
   add column paid_whole_total boolean not null default false,
   add column payment_state text generated always as (
     case
@@ -44,16 +82,32 @@ alter table public.event_payments
       when prereg_paid_at is not null then 'prereg_paid'
       else 'none'
     end
-  ) stored;
+  ) stored,
+  add constraint event_payments_prereg_slot check (
+    (prereg_paid_at is null) = (prereg_paid_amount is null)
+    and (prereg_deposit_id is null or prereg_paid_at is not null)
+  ),
+  add constraint event_payments_whole_total check (
+    not paid_whole_total or (is_paid and prereg_paid_at is not null)
+  );
 
 create unique index event_payments_prereg_deposit_unique
   on public.event_payments (prereg_deposit_id)
   where prereg_deposit_id is not null;
 
-create or replace function public.get_event_payment_amount(
+-- -----------------------------------------------------------------------------
+-- 금액 규칙: 기간 / 지불 유형 / 기대 금액 (단일 기준)
+--   기간: 입금일(Asia/Seoul 날짜, 호출자가 계산해 넘김) <= prereg_end_date 이면 prereg, 이후 full.
+--         날짜가 없으면 none. 가등록이 없는 이벤트는 날짜가 있으면 항상 full.
+--   유형: 완납이면 full, 가등록 입금 상태면 balance, 아니면 가등록 기간 prereg / 그 외 full.
+--         가등록 기간 + 미입금 상태에서 p_deposit_amount 가 할인 총액이면 prereg_and_balance (합산).
+--   개인 금액이 너무 낮아 할인 총액/잔금이 0 이하가 되면 expected/remaining 은 0 (자동 매칭 불가, 수동만).
+-- -----------------------------------------------------------------------------
+create function public.get_event_payment_amount(
   p_event_id uuid,
   p_event_payment_id uuid,
-  p_deposit_date date default null
+  p_deposit_date date default null,
+  p_deposit_amount integer default null
 )
 returns table (
   period text,
@@ -66,81 +120,154 @@ stable
 set search_path = ''
 as $$
 declare
-  v_event public.events;
-  v_payment public.event_payments;
+  v_prereg_amount integer;
+  v_discount integer;
+  v_end_date date;
   v_full integer;
+  v_state text;
+  v_prereg_paid boolean;
   v_discounted integer;
   v_balance integer;
 begin
-  select * into v_event from public.events where id = p_event_id;
-  if not found then
-    raise exception '이벤트를 찾을 수 없습니다.';
-  end if;
-
-  select * into v_payment
-  from public.event_payments
-  where id = p_event_payment_id and event_id = p_event_id;
+  select e.prereg_amount, e.prereg_discount, e.prereg_end_date,
+         coalesce(ep.amount_override, e.amount), ep.payment_state,
+         ep.prereg_paid_at is not null
+  into v_prereg_amount, v_discount, v_end_date, v_full, v_state, v_prereg_paid
+  from public.event_payments ep
+  join public.events e on e.id = ep.event_id
+  where ep.id = p_event_payment_id and e.id = p_event_id;
   if not found then
     raise exception '이벤트 송금 대상을 찾을 수 없습니다.';
   end if;
 
-  v_full := coalesce(v_payment.amount_override, v_event.amount);
-  if v_event.prereg_amount is null then
-    period := case
-      when p_deposit_date is null then 'none'
-      else 'full'
-    end;
+  if v_prereg_amount is null then
+    period := case when p_deposit_date is null then 'none' else 'full' end;
     payable_type := 'full';
     expected_amount := v_full;
-    remaining := case when v_payment.is_paid then 0 else v_full end;
+    remaining := case when v_state = 'full_paid' then 0 else v_full end;
     return next;
     return;
   end if;
 
-  v_discounted := v_full - v_event.prereg_discount;
-  v_balance := v_discounted - v_event.prereg_amount;
-  if v_full <= 0 or v_discounted <= 0 or v_balance <= 0 then
-    period := 'none';
-    payable_type := 'full';
-    expected_amount := 0;
-    remaining := 0;
-    return next;
-    return;
-  end if;
+  v_discounted := v_full - v_discount;
+  v_balance := v_discounted - v_prereg_amount;
 
-  if p_deposit_date is null then
-    period := 'none';
-  elsif p_deposit_date <= v_event.prereg_end_date then
-    period := 'prereg';
-  else
-    period := 'full';
-  end if;
+  period := case
+    when p_deposit_date is null then 'none'
+    when p_deposit_date <= v_end_date then 'prereg'
+    else 'full'
+  end;
 
-  if v_payment.payment_state = 'full_paid' then
+  if v_state = 'full_paid' then
     payable_type := 'full';
-    expected_amount := v_full;
+    expected_amount := case when v_prereg_paid then v_discounted else v_full end;
     remaining := 0;
-  elsif v_payment.payment_state = 'prereg_paid' then
+  elsif v_state = 'prereg_paid' then
     payable_type := 'balance';
     expected_amount := v_balance;
     remaining := v_balance;
+  elsif period = 'prereg' and v_balance > 0 and p_deposit_amount = v_discounted then
+    payable_type := 'prereg_and_balance';
+    expected_amount := v_discounted;
+    remaining := v_discounted;
   elsif period = 'prereg' then
     payable_type := 'prereg';
-    expected_amount := v_event.prereg_amount;
-    remaining := v_event.prereg_amount;
+    expected_amount := v_prereg_amount;
+    remaining := v_prereg_amount;
   else
     payable_type := 'full';
     expected_amount := v_full;
     remaining := v_full;
   end if;
 
+  if v_balance <= 0 and v_state <> 'full_paid' then
+    expected_amount := 0;
+    remaining := 0;
+  end if;
   return next;
 end;
 $$;
 
-revoke execute on function public.get_event_payment_amount(uuid, uuid, date) from public, anon;
-grant execute on function public.get_event_payment_amount(uuid, uuid, date) to authenticated;
+revoke execute on function public.get_event_payment_amount(uuid, uuid, date, integer) from public, anon;
+grant execute on function public.get_event_payment_amount(uuid, uuid, date, integer) to authenticated;
 
+-- 자동 매칭이 허용하는 지불 유형. 허용되지 않으면 null.
+--   가등록 기간: 미입금 + 개인 금액 없음 + (가등록 입금액 | 할인 총액) 정확히 일치 -> prereg | prereg_and_balance
+--   이후 기간:   가등록 입금 상태 + 잔금 일치 -> balance, 미입금 + 유효 전체 금액 일치 -> full
+--   가등록이 없는 이벤트는 기존처럼 금액만 일치하면 full.
+create function private.event_auto_match_type(
+  p_event_id uuid,
+  p_payment_id uuid,
+  p_date date,
+  p_amount integer
+)
+returns text
+language sql
+stable
+set search_path = ''
+as $$
+  select case
+    when r.expected_amount is distinct from p_amount then null
+    when r.period = 'prereg'
+         and r.payable_type in ('prereg', 'prereg_and_balance')
+         and ep.amount_override is null then r.payable_type
+    when r.period = 'full' and r.payable_type in ('balance', 'full') then r.payable_type
+  end
+  from public.event_payments ep
+  cross join lateral public.get_event_payment_amount(p_event_id, p_payment_id, p_date, p_amount) r
+  where ep.id = p_payment_id;
+$$;
+
+-- 지불 한 건을 기록한다. 필요한 현재 상태가 아니면 P0009. 금액은 실제로 기록할 금액(입금액 또는 기대 금액).
+--   prereg: 가등록 슬롯, balance: 잔금 -> 완납, full: 전액 -> 완납, prereg_and_balance: 두 슬롯 한 번에(합산).
+create function private.apply_event_payment(
+  p_payment_id uuid,
+  p_type text,
+  p_deposit_id uuid,
+  p_amount integer
+)
+returns void
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_prereg_amount integer;
+  v_updated integer;
+begin
+  select e.prereg_amount into v_prereg_amount
+  from public.event_payments ep
+  join public.events e on e.id = ep.event_id
+  where ep.id = p_payment_id;
+
+  update public.event_payments
+  set prereg_paid_at = case
+        when p_type in ('prereg', 'prereg_and_balance') then now() else prereg_paid_at end,
+      prereg_deposit_id = case
+        when p_type in ('prereg', 'prereg_and_balance') then p_deposit_id else prereg_deposit_id end,
+      prereg_paid_amount = case p_type
+        when 'prereg' then p_amount
+        when 'prereg_and_balance' then v_prereg_amount
+        else prereg_paid_amount end,
+      is_paid = p_type <> 'prereg',
+      confirmed_deposit_id = case when p_type <> 'prereg' then p_deposit_id else confirmed_deposit_id end,
+      paid_amount = case p_type
+        when 'prereg' then paid_amount
+        when 'balance' then prereg_paid_amount + p_amount
+        else p_amount end,
+      paid_whole_total = p_type = 'prereg_and_balance'
+  where id = p_payment_id
+    and payment_state = case when p_type = 'balance' then 'prereg_paid' else 'none' end;
+
+  get diagnostics v_updated = row_count;
+  if v_updated <> 1 then
+    raise exception '송금 상태가 변경됨, 다시 확인해 주세요.' using errcode = 'P0009';
+  end if;
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 트리거: 기록 시각/확인자, 해제 시 남는 값 정리, 입금 상태 동기화
+-- -----------------------------------------------------------------------------
 create or replace function private.stamp_event_payment()
 returns trigger
 language plpgsql
@@ -149,64 +276,128 @@ as $$
 begin
   if tg_op = 'INSERT' or new.is_paid is distinct from old.is_paid then
     if new.is_paid then
-      new.paid_at := coalesce(new.paid_at, now());
-      new.confirmed_by := coalesce(new.confirmed_by, auth.uid());
+      new.paid_at := now();
+      new.confirmed_by := auth.uid();
     else
       new.paid_at := null;
       new.confirmed_by := null;
     end if;
-  elsif tg_op = 'UPDATE' then
+  else
     new.paid_at := old.paid_at;
     new.confirmed_by := old.confirmed_by;
   end if;
 
   if tg_op = 'INSERT' or new.prereg_paid_at is distinct from old.prereg_paid_at then
-    if new.prereg_paid_at is not null then
-      new.prereg_confirmed_by := coalesce(new.prereg_confirmed_by, auth.uid());
-    else
-      new.prereg_confirmed_by := null;
-    end if;
-  elsif tg_op = 'UPDATE' then
+    new.prereg_confirmed_by := case when new.prereg_paid_at is not null then auth.uid() end;
+  else
     new.prereg_confirmed_by := old.prereg_confirmed_by;
   end if;
   return new;
 end;
 $$;
 
+-- 완납/가등록 입금이 해제되면 그에 딸린 입금 연결과 금액 기록을 함께 비운다.
 create or replace function private.clear_event_payment_deposit_on_unpay()
 returns trigger
 language plpgsql
 set search_path = ''
 as $$
 begin
-  if old.confirmed_deposit_id is not null and not new.is_paid then
-    new.confirmed_deposit_id := null;
-  end if;
-  if old.prereg_deposit_id is not null and new.prereg_paid_at is null then
-    new.prereg_deposit_id := null;
-  end if;
   if not new.is_paid then
-    new.paid_at := null;
-    new.confirmed_by := null;
+    new.confirmed_deposit_id := null;
     new.paid_amount := null;
   end if;
   if new.prereg_paid_at is null then
-    new.prereg_confirmed_by := null;
+    new.prereg_deposit_id := null;
+    new.prereg_paid_amount := null;
+  end if;
+  if not new.is_paid or new.prereg_paid_at is null then
+    new.paid_whole_total := false;
   end if;
   return new;
 end;
 $$;
 
--- Backfill legacy payment state and preserve the amount that was actually recorded as paid.
-update public.event_payments
-set
-  paid_amount = coalesce(
-    amount_override,
-    (select e.amount from public.events e where e.id = event_payments.event_id)
-  )
-where is_paid and paid_amount is null;
+drop trigger event_payments_clear_deposit_on_unpay on public.event_payments;
+create trigger event_payments_clear_deposit_on_unpay
+  before update of is_paid, prereg_paid_at on public.event_payments
+  for each row execute function private.clear_event_payment_deposit_on_unpay();
 
-create or replace function public.admin_set_event_payment_paid(
+-- 연결이 모두 해제된 입금을 undone 처리한다.
+--   textbook_orders / event_payments UPDATE: 바뀐(해제된) 입금 연결만 검사한다. (기존 동작)
+--   event_payments DELETE: 가등록 이벤트의 송금 행(가등록 입금 기록이 있거나 가등록 이벤트)만 검사한다.
+--     그 외 행(기존 이벤트)은 기존처럼 삭제해도 입금 상태를 유지한다.
+create or replace function private.sync_deposit_after_unlink()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_ids uuid[];
+  v_id uuid;
+  v_status text;
+begin
+  if tg_op = 'DELETE' then
+    if old.prereg_paid_at is null
+       and not exists (
+         select 1 from public.events where id = old.event_id and prereg_amount is not null
+       ) then
+      return null;
+    end if;
+    v_ids := array[old.confirmed_deposit_id, old.prereg_deposit_id];
+  elsif tg_table_name = 'event_payments' then
+    v_ids := array[
+      case when new.confirmed_deposit_id is distinct from old.confirmed_deposit_id
+           then old.confirmed_deposit_id end,
+      case when new.prereg_deposit_id is distinct from old.prereg_deposit_id
+           then old.prereg_deposit_id end
+    ];
+  else
+    v_ids := array[
+      case when new.confirmed_deposit_id is distinct from old.confirmed_deposit_id
+           then old.confirmed_deposit_id end
+    ];
+  end if;
+
+  foreach v_id in array v_ids loop
+    if v_id is null then
+      continue;
+    end if;
+
+    select status into v_status
+    from public.bank_deposits
+    where id = v_id
+    for update;
+
+    if found
+       and v_status in ('auto_matched', 'manual_matched')
+       and not exists (select 1 from public.textbook_orders where confirmed_deposit_id = v_id)
+       and not exists (
+         select 1 from public.event_payments
+         where confirmed_deposit_id = v_id or prereg_deposit_id = v_id
+       ) then
+      update public.bank_deposits
+      set status = 'undone',
+          undone_at = now(),
+          undone_by = auth.uid(),
+          matched_at = null,
+          matched_by = null
+      where id = v_id;
+    end if;
+  end loop;
+  return null;
+end;
+$$;
+
+create trigger event_payments_sync_deposit_unlink_delete
+  after delete on public.event_payments
+  for each row execute function private.sync_deposit_after_unlink();
+
+-- -----------------------------------------------------------------------------
+-- 관리자 RPC (현금 확인 / 되돌리기 / 개인 금액)
+-- -----------------------------------------------------------------------------
+create function public.admin_set_event_payment_paid(
   p_payment_id uuid,
   p_expected_state text,
   p_payment_type text
@@ -222,91 +413,59 @@ declare
   v_full integer;
   v_discounted integer;
   v_balance integer;
-  v_updated integer;
+  v_amount integer;
+  v_required_state text;
 begin
   if p_payment_type not in ('prereg', 'balance', 'full', 'prereg_and_balance') then
     raise exception '유효하지 않은 송금 유형입니다.';
   end if;
 
-  select ep.*
-  into v_payment
-  from public.event_payments ep
-  where ep.id = p_payment_id
-  for update;
-
-  if not found or not private.can_admin_campus(
-    (select campus_id from public.events where id = v_payment.event_id)
-  ) then
+  select * into v_payment from public.event_payments where id = p_payment_id for update;
+  if not found then
+    raise exception '이벤트 송금 대상을 찾을 수 없습니다.';
+  end if;
+  select * into v_event from public.events where id = v_payment.event_id;
+  if private.can_admin_campus(v_event.campus_id) is not true then
     raise exception '이벤트 송금 대상을 찾을 수 없습니다.';
   end if;
   if v_payment.payment_state <> p_expected_state then
-    raise exception '송금 상태가 변경됨, 다시 확인해 주세요.'
-      using errcode = 'P0009';
+    raise exception '송금 상태가 변경됨, 다시 확인해 주세요.' using errcode = 'P0009';
   end if;
 
-  select * into v_event from public.events where id = v_payment.event_id;
+  v_required_state := case when p_payment_type = 'balance' then 'prereg_paid' else 'none' end;
+  if v_payment.payment_state <> v_required_state then
+    raise exception '현재 상태에서는 확인할 수 없는 송금 유형입니다.';
+  end if;
+
   v_full := coalesce(v_payment.amount_override, v_event.amount);
-  v_discounted := v_full - coalesce(v_event.prereg_discount, 0);
-  v_balance := v_discounted - coalesce(v_event.prereg_amount, 0);
-
   if v_event.prereg_amount is null then
-    if p_payment_type <> 'full' or v_payment.is_paid then
-      raise exception '유효하지 않은 송금 유형입니다.';
+    if p_payment_type <> 'full' then
+      raise exception '가등록이 없는 이벤트는 전액만 확인할 수 있습니다.';
     end if;
-    update public.event_payments
-    set is_paid = true,
-        paid_amount = v_full
-    where id = p_payment_id and payment_state = p_expected_state;
-  elsif p_payment_type = 'prereg' then
-    if v_payment.payment_state <> 'none' then
-      raise exception '가등록 상태로만 확인할 수 있습니다.';
-    end if;
-    update public.event_payments
-    set prereg_paid_at = now(),
-        prereg_confirmed_by = auth.uid(),
-        prereg_paid_amount = v_event.prereg_amount
-    where id = p_payment_id and payment_state = p_expected_state;
-  elsif p_payment_type = 'balance' then
-    if v_payment.payment_state <> 'prereg_paid' or v_balance <= 0 then
-      raise exception '잔금 납부 상태가 올바르지 않습니다.';
-    end if;
-    update public.event_payments
-    set is_paid = true,
-        paid_amount = v_balance
-    where id = p_payment_id and payment_state = p_expected_state;
-  elsif p_payment_type = 'full' then
-    if v_payment.payment_state <> 'none' then
-      raise exception '완납 상태로만 확인할 수 있습니다.';
-    end if;
-    update public.event_payments
-    set is_paid = true,
-        paid_amount = v_full
-    where id = p_payment_id and payment_state = p_expected_state;
+    v_amount := v_full;
   else
-    if v_payment.payment_state <> 'none' or v_discounted <= 0
-       or v_event.prereg_amount <= 0 then
-      raise exception '가등록과 완등록을 동시에 확인할 수 없습니다.';
+    v_discounted := v_full - v_event.prereg_discount;
+    v_balance := v_discounted - v_event.prereg_amount;
+    if p_payment_type <> 'full' and v_balance <= 0 then
+      raise exception '회원 금액이 가등록 설정보다 낮아 가등록/잔금으로 확인할 수 없습니다.';
     end if;
-    update public.event_payments
-    set prereg_paid_at = now(),
-        prereg_confirmed_by = auth.uid(),
-        prereg_paid_amount = v_event.prereg_amount,
-        is_paid = true,
-        paid_amount = v_discounted,
-        paid_whole_total = true
-    where id = p_payment_id and payment_state = p_expected_state;
+    v_amount := case p_payment_type
+      when 'prereg' then v_event.prereg_amount
+      when 'balance' then v_balance
+      when 'prereg_and_balance' then v_discounted
+      else v_full
+    end;
   end if;
 
-  get diagnostics v_updated = row_count;
-  if v_updated <> 1 then
-    raise exception '송금 상태가 변경됨, 다시 확인해 주세요.'
-      using errcode = 'P0009';
-  end if;
-  return v_updated;
+  perform private.apply_event_payment(p_payment_id, p_payment_type, null, v_amount);
+  return 1;
 end;
 $$;
 
-create or replace function public.admin_undo_event_payment_paid(
+-- 되돌리기. expected_state 는 되돌릴 대상의 현재 상태.
+--   full_paid: 완납 해제(잔금 해제 -> prereg_paid). 합산(paid_whole_total 또는 두 슬롯이 같은 입금)이면 두 슬롯 모두 해제.
+--   prereg_paid: 가등록 입금 해제 -> none. (완납 상태에서는 잔금을 먼저 해제해야 하므로 이 경로가 아니다.)
+create function public.admin_undo_event_payment_paid(
   p_payment_id uuid,
   p_expected_state text
 )
@@ -317,121 +476,42 @@ set search_path = ''
 as $$
 declare
   v_payment public.event_payments;
-  v_event public.events;
-  v_deposit_id uuid;
   v_updated integer;
 begin
-  select ep.*
-  into v_payment
-  from public.event_payments ep
-  where ep.id = p_payment_id
-  for update;
-
-  if not found or not private.can_admin_campus(
-    (select campus_id from public.events where id = v_payment.event_id)
-  ) then
+  select * into v_payment from public.event_payments where id = p_payment_id for update;
+  if not found
+     or private.can_admin_campus(
+       (select campus_id from public.events where id = v_payment.event_id)
+     ) is not true then
     raise exception '이벤트 송금 대상을 찾을 수 없습니다.';
   end if;
-  if v_payment.payment_state <> p_expected_state then
-    raise exception '송금 상태가 변경됨, 다시 확인해 주세요.'
-      using errcode = 'P0009';
+  if v_payment.payment_state <> p_expected_state
+     or p_expected_state not in ('prereg_paid', 'full_paid') then
+    raise exception '송금 상태가 변경됨, 다시 확인해 주세요.' using errcode = 'P0009';
   end if;
 
-  select * into v_event from public.events where id = v_payment.event_id;
-
-  if p_expected_state = 'prereg_paid' then
-    if v_payment.is_paid then
-      raise exception '잔금 먼저 취소';
-    end if;
-    v_deposit_id := v_payment.prereg_deposit_id;
-    update public.event_payments
-    set prereg_paid_at = null,
-        prereg_confirmed_by = null,
-        prereg_deposit_id = null,
-        prereg_paid_amount = null,
-        paid_whole_total = false
-    where id = p_payment_id
-      and payment_state = p_expected_state;
-  elsif p_expected_state = 'full_paid' then
-    if v_event.prereg_amount is not null
-       and v_payment.prereg_paid_at is not null
-       and v_payment.confirmed_deposit_id is not null
-       and v_payment.prereg_deposit_id is not null
-       and v_payment.confirmed_deposit_id is distinct from v_payment.prereg_deposit_id then
-      v_deposit_id := v_payment.confirmed_deposit_id;
-      update public.event_payments
-      set is_paid = false,
-          paid_at = null,
-          confirmed_by = null,
-          confirmed_deposit_id = null,
-          paid_amount = null,
-          paid_whole_total = false
-      where id = p_payment_id
-        and payment_state = p_expected_state;
-    elsif v_payment.paid_whole_total
-       or (
-         v_event.prereg_amount is not null
-         and v_payment.prereg_paid_at is not null
-         and v_payment.confirmed_deposit_id is not null
-         and v_payment.confirmed_deposit_id is not distinct from v_payment.prereg_deposit_id
-       ) then
-      v_deposit_id := v_payment.confirmed_deposit_id;
-      update public.event_payments
-      set is_paid = false,
-          paid_at = null,
-          confirmed_by = null,
-          confirmed_deposit_id = null,
-          paid_amount = null,
-          paid_whole_total = false,
-          prereg_paid_at = null,
-          prereg_confirmed_by = null,
-          prereg_deposit_id = null,
-          prereg_paid_amount = null
-      where id = p_payment_id
-        and payment_state = p_expected_state;
-    else
-      v_deposit_id := v_payment.confirmed_deposit_id;
-      update public.event_payments
-      set is_paid = false,
-          paid_at = null,
-          confirmed_by = null,
-          confirmed_deposit_id = null,
-          paid_amount = null
-      where id = p_payment_id
-        and payment_state = p_expected_state;
-    end if;
-  else
-    raise exception '송금 상태가 변경됨, 다시 확인해 주세요.'
-      using errcode = 'P0009';
-  end if;
+  -- 남은 입금 연결/금액 기록은 clear_event_payment_deposit_on_unpay, 입금 상태는 sync_deposit_after_unlink 가 정리한다.
+  update public.event_payments
+  set is_paid = false,
+      prereg_paid_at = case
+        when p_expected_state = 'prereg_paid'
+          or paid_whole_total
+          or (prereg_deposit_id is not null and prereg_deposit_id = confirmed_deposit_id)
+        then null
+        else prereg_paid_at
+      end
+  where id = p_payment_id
+    and payment_state = p_expected_state;
 
   get diagnostics v_updated = row_count;
   if v_updated <> 1 then
-    raise exception '송금 상태가 변경됨, 다시 확인해 주세요.'
-      using errcode = 'P0009';
-  end if;
-
-  if v_deposit_id is not null then
-    if not exists (
-      select 1 from public.event_payments
-      where confirmed_deposit_id = v_deposit_id
-         or prereg_deposit_id = v_deposit_id
-    ) then
-      update public.bank_deposits
-      set status = 'undone',
-          undone_at = now(),
-          undone_by = auth.uid(),
-          matched_at = null,
-          matched_by = null
-      where id = v_deposit_id
-        and status in ('auto_matched', 'manual_matched');
-    end if;
+    raise exception '송금 상태가 변경됨, 다시 확인해 주세요.' using errcode = 'P0009';
   end if;
   return v_updated;
 end;
 $$;
 
-create or replace function public.admin_set_event_payment_override(
+create function public.admin_set_event_payment_override(
   p_payment_id uuid,
   p_old_amount integer,
   p_amount integer
@@ -442,17 +522,12 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_payment public.event_payments;
+  v_event_id uuid;
   v_updated integer;
 begin
-  select ep.* into v_payment
-  from public.event_payments ep
-  where ep.id = p_payment_id
-  for update;
-
-  if not found or not private.can_admin_campus(
-    (select campus_id from public.events where id = v_payment.event_id)
-  ) then
+  select event_id into v_event_id from public.event_payments where id = p_payment_id for update;
+  if not found
+     or private.can_admin_campus((select campus_id from public.events where id = v_event_id)) is not true then
     raise exception '이벤트 송금 대상을 찾을 수 없습니다.';
   end if;
   if p_amount is not null and p_amount < 0 then
@@ -466,8 +541,7 @@ begin
 
   get diagnostics v_updated = row_count;
   if v_updated <> 1 then
-    raise exception '회원 금액이 변경됨, 다시 확인해 주세요.'
-      using errcode = 'P0009';
+    raise exception '회원 금액이 변경됨, 다시 확인해 주세요.' using errcode = 'P0009';
   end if;
   return v_updated;
 end;
@@ -484,50 +558,15 @@ grant execute on function
   public.admin_set_event_payment_override(uuid, integer, integer)
 to authenticated;
 
-revoke update (is_paid, amount_override, prereg_paid_at, prereg_deposit_id,
-               prereg_confirmed_by, prereg_paid_amount, paid_amount,
-               paid_whole_total)
-on public.event_payments
-from authenticated;
+-- 송금 상태 / 개인 금액은 위 RPC 로만 바꾼다. (events 의 가등록 컬럼은 위에서 따로 허용)
+revoke update (is_paid, amount_override) on public.event_payments from authenticated;
 
-revoke update (is_paid)
-on public.event_payments
-from authenticated;
-
-grant insert (title, amount, due_date, description,
-              prereg_amount, prereg_discount, prereg_end_date)
-on public.events
-to authenticated;
-grant update (title, amount, due_date, description,
-              prereg_amount, prereg_discount, prereg_end_date)
-on public.events
-to authenticated;
-
-create or replace view public.event_payment_summaries
-with (security_invoker = true)
-as
-select
-  e.id as event_id,
-  count(p.id)::int as target_count,
-  (count(p.id) filter (where p.is_paid))::int as paid_count,
-  coalesce(sum(coalesce(p.amount_override, e.amount)) filter (where p.is_paid), 0)::bigint
-    as collected_amount,
-  coalesce(sum(coalesce(p.amount_override, e.amount)), 0)::bigint as expected_amount,
-  (count(p.id) filter (where p.prereg_paid_at is not null))::int as prereg_count,
-  coalesce(sum(p.prereg_paid_amount) filter (where p.prereg_paid_at is not null), 0)::bigint
-    as prereg_collected,
-  (count(p.id) filter (where p.payment_state = 'prereg_paid'))::int as balance_paid_count,
-  (count(p.id) filter (where p.payment_state = 'full_paid'))::int as full_paid_count,
-  coalesce(sum(
-    coalesce(p.paid_amount, coalesce(p.amount_override, e.amount))
-  ) filter (where p.is_paid), 0)::bigint as collected_amount_v2
-from public.events e
-left join public.event_payments p on p.event_id = e.id
-group by e.id;
-
-drop function if exists public.admin_link_deposit_to_event(uuid, uuid, boolean);
-
-create function public.admin_link_deposit_to_event(
+-- -----------------------------------------------------------------------------
+-- 수동 입금 연결: 지불 유형은 서버가 get_event_payment_amount 로 정한다.
+--   금액이 기대 금액과 다르면 p_allow_amount_mismatch 가 있어야 하고, 그때도 서버가 정한 유형으로 기록한다.
+--   기록 금액은 실제 입금액이다.
+-- -----------------------------------------------------------------------------
+create or replace function public.admin_link_deposit_to_event(
   p_deposit_id uuid,
   p_event_payment_id uuid,
   p_allow_amount_mismatch boolean default false
@@ -538,140 +577,56 @@ security definer
 set search_path = ''
 as $$
 declare
+  v_campus_id uuid;
   v_deposit public.bank_deposits;
   v_payment public.event_payments;
-  v_event public.events;
-  v_expected integer;
-  v_period text;
-  v_payable text;
-  v_remaining integer;
-  v_updated integer;
+  v_event_campus uuid;
+  v_event_found boolean;
+  v_amount record;
 begin
-  select * into v_deposit
-  from public.bank_deposits
-  where id = p_deposit_id
-  for update;
-  if not found or not private.can_admin_campus(v_deposit.campus_id) then
+  select campus_id into v_campus_id from public.bank_deposits where id = p_deposit_id;
+  if not found or private.can_admin_campus(v_campus_id) is not true then
     raise exception '입금 내역을 찾을 수 없습니다.';
   end if;
 
-  select ep.*, e.*
-  into v_payment
+  select ep.* into v_payment
   from public.event_payments ep
-  join public.events e on e.id = ep.event_id
   where ep.id = p_event_payment_id
-  for update of ep;
-  if not found then
-    raise exception '이벤트 송금 대상을 찾을 수 없습니다.';
-  end if;
-  select * into v_event from public.events where id = v_payment.event_id;
-  if v_event.campus_id <> v_deposit.campus_id then
-    raise exception '같은 캠퍼스의 이벤트만 연결할 수 있습니다.';
+  for update;
+  v_event_found := found;
+  select e.campus_id into v_event_campus
+  from public.events e where e.id = v_payment.event_id;
+
+  select * into v_deposit from public.bank_deposits where id = p_deposit_id for update;
+  if not found or private.can_admin_campus(v_deposit.campus_id) is not true then
+    raise exception '입금 내역을 찾을 수 없습니다.';
   end if;
   if v_deposit.status not in ('unmatched', 'ambiguous', 'undone', 'ignored')
      or v_deposit.amount is null then
     raise exception '연결할 수 없는 입금 상태입니다.';
   end if;
-
-  select r.period, r.payable_type, r.expected_amount, r.remaining
-  into v_period, v_payable, v_expected, v_remaining
-  from public.get_event_payment_amount(
-    v_event.id,
-    v_payment.id,
-    coalesce(v_deposit.deposited_at, now())::date
-  ) r;
-
-  if v_event.prereg_amount is not null
-     and v_payment.amount_override is null
-     and v_payment.payment_state = 'none'
-     and v_period = 'prereg'
-     and v_deposit.amount =
-         coalesce(v_payment.amount_override, v_event.amount)
-         - v_event.prereg_discount then
-    v_payable := 'prereg_and_balance';
-    v_expected := v_deposit.amount;
-  elsif v_event.prereg_amount is not null
-     and v_payment.amount_override is null
-     and v_payment.payment_state = 'none'
-     and v_period = 'prereg'
-     and v_deposit.amount = v_event.prereg_amount then
-    v_payable := 'prereg';
-    v_expected := v_event.prereg_amount;
-  elsif v_event.prereg_amount is not null
-     and v_payment.payment_state = 'prereg_paid'
-     and v_period = 'full'
-     and v_deposit.amount =
-         coalesce(v_payment.amount_override, v_event.amount)
-         - v_event.prereg_discount
-         - v_event.prereg_amount then
-    v_payable := 'balance';
-    v_expected := v_deposit.amount;
-  elsif v_event.prereg_amount is null
-     and v_deposit.amount = v_expected then
-    v_payable := 'full';
-  elsif v_event.prereg_amount is not null
-     and v_payment.payment_state = 'none'
-     and v_period = 'full'
-     and v_deposit.amount = v_expected then
-    v_payable := 'full';
-  elsif v_event.prereg_amount is not null
-     and v_payment.payment_state = 'prereg_paid'
-     and v_period = 'full' then
-    v_payable := 'balance';
-  elsif v_event.prereg_amount is not null
-     and v_payment.payment_state = 'none'
-     and v_period = 'prereg' then
-    v_payable := 'prereg';
-  elsif v_event.prereg_amount is null
-     and v_payment.payment_state = 'none' then
-    v_payable := 'full';
+  if not v_event_found or v_event_campus <> v_deposit.campus_id then
+    raise exception '이벤트 송금 대상을 찾을 수 없습니다.';
+  end if;
+  if v_payment.is_paid then
+    raise exception '이미 송금 확인된 대상입니다.';
   end if;
 
-  if v_deposit.amount <> v_expected
+  select * into v_amount
+  from public.get_event_payment_amount(
+    v_payment.event_id,
+    v_payment.id,
+    (v_deposit.deposited_at at time zone 'Asia/Seoul')::date,
+    v_deposit.amount
+  );
+  if v_amount.expected_amount <> v_deposit.amount
      and coalesce(p_allow_amount_mismatch, false) is not true then
     raise exception '입금 금액과 선택한 이벤트 금액이 다릅니다. 금액 불일치를 확인한 뒤 다시 연결해 주세요.';
   end if;
 
-  if v_payable = 'prereg' then
-    update public.event_payments
-    set prereg_paid_at = coalesce(prereg_paid_at, now()),
-        prereg_confirmed_by = coalesce(prereg_confirmed_by, auth.uid()),
-        prereg_deposit_id = p_deposit_id,
-        prereg_paid_amount = v_event.prereg_amount
-    where id = p_event_payment_id
-      and payment_state = 'none';
-  elsif v_payable = 'balance' then
-    update public.event_payments
-    set is_paid = true,
-        paid_amount = v_expected,
-        confirmed_deposit_id = p_deposit_id
-    where id = p_event_payment_id
-      and payment_state = 'prereg_paid';
-  elsif v_payable = 'prereg_and_balance' then
-    update public.event_payments
-    set prereg_paid_at = now(),
-        prereg_confirmed_by = auth.uid(),
-        prereg_deposit_id = p_deposit_id,
-        prereg_paid_amount = v_event.prereg_amount,
-        is_paid = true,
-        paid_amount = v_deposit.amount,
-        confirmed_deposit_id = p_deposit_id,
-        paid_whole_total = true
-    where id = p_event_payment_id
-      and payment_state = 'none';
-  else
-    update public.event_payments
-    set is_paid = true,
-        paid_amount = v_expected,
-        confirmed_deposit_id = p_deposit_id
-    where id = p_event_payment_id
-      and payment_state = 'none';
-  end if;
-
-  if not found then
-    raise exception '송금 상태가 변경됨, 다시 확인해 주세요.'
-      using errcode = 'P0009';
-  end if;
+  perform private.apply_event_payment(
+    p_event_payment_id, v_amount.payable_type, p_deposit_id, v_deposit.amount
+  );
 
   update public.bank_deposits
   set status = 'manual_matched',
@@ -689,122 +644,10 @@ begin
 end;
 $$;
 
-revoke execute on function public.admin_link_deposit_to_event(uuid, uuid, boolean)
-from public, anon;
-grant execute on function public.admin_link_deposit_to_event(uuid, uuid, boolean)
-to authenticated;
-
-create or replace function private.clear_event_payment_deposit_on_unpay()
-returns trigger
-language plpgsql
-set search_path = ''
-as $$
-begin
-  if old.confirmed_deposit_id is not null and not new.is_paid then
-    new.confirmed_deposit_id := null;
-  end if;
-  if old.prereg_deposit_id is not null and new.prereg_paid_at is null then
-    new.prereg_deposit_id := null;
-  end if;
-  if not new.is_paid then
-    new.paid_at := null;
-    new.confirmed_by := null;
-    new.paid_amount := null;
-  end if;
-  if new.prereg_paid_at is null then
-    new.prereg_confirmed_by := null;
-  end if;
-  return new;
-end;
-$$;
-
-create or replace function private.sync_deposit_after_unlink()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_id uuid;
-  v_status text;
-begin
-  if tg_table_name = 'textbook_orders' then
-    v_id := old.confirmed_deposit_id;
-  elsif tg_table_name = 'event_payments' then
-    v_id := old.confirmed_deposit_id;
-  end if;
-
-  if tg_table_name = 'textbook_orders' then
-    if v_id is null then
-      return null;
-    end if;
-
-    select status into v_status
-    from public.bank_deposits
-    where id = v_id
-    for update;
-
-    if found
-       and v_status in ('auto_matched', 'manual_matched')
-       and not exists (
-         select 1 from public.textbook_orders
-         where confirmed_deposit_id = v_id
-       )
-       and not exists (
-         select 1 from public.event_payments
-         where confirmed_deposit_id = v_id
-            or prereg_deposit_id = v_id
-       ) then
-      update public.bank_deposits
-      set status = 'undone',
-          undone_at = now(),
-          undone_by = auth.uid(),
-          matched_at = null,
-          matched_by = null
-      where id = v_id;
-    end if;
-  elsif tg_table_name = 'event_payments' then
-    if tg_op = 'DELETE'
-       and old.prereg_deposit_id is null
-       and not old.paid_whole_total then
-      return null;
-    end if;
-    foreach v_id in array array[
-      old.confirmed_deposit_id,
-      old.prereg_deposit_id
-    ] loop
-      if v_id is null then
-        continue;
-      end if;
-      select status into v_status
-      from public.bank_deposits
-      where id = v_id
-      for update;
-      if found
-         and v_status in ('auto_matched', 'manual_matched')
-         and not exists (
-           select 1 from public.textbook_orders
-           where confirmed_deposit_id = v_id
-         )
-         and not exists (
-           select 1 from public.event_payments
-           where confirmed_deposit_id = v_id
-              or prereg_deposit_id = v_id
-         ) then
-        update public.bank_deposits
-        set status = 'undone',
-            undone_at = now(),
-            undone_by = auth.uid(),
-            matched_at = null,
-            matched_by = null
-        where id = v_id;
-      end if;
-    end loop;
-  end if;
-  return null;
-end;
-$$;
-
+-- -----------------------------------------------------------------------------
+-- 입금 취소: 가등록 입금 / 잔금 입금 / 합산 입금을 각각 해제한다.
+--   가등록 입금을 취소하려는데 별도 입금으로 잔금이 이미 완납 처리돼 있으면 거절한다.
+-- -----------------------------------------------------------------------------
 create or replace function public.admin_undo_deposit(p_deposit_id uuid)
 returns void
 language plpgsql
@@ -817,23 +660,19 @@ declare
   v_payment_ids uuid[];
   v_deposit public.bank_deposits;
 begin
-  select campus_id into v_campus_id
-  from public.bank_deposits
-  where id = p_deposit_id;
+  select campus_id into v_campus_id from public.bank_deposits where id = p_deposit_id;
   if not found or private.can_admin_campus(v_campus_id) is not true then
     raise exception '입금 내역을 찾을 수 없습니다.';
   end if;
 
-  select coalesce(array_agg(id order by id), '{}'::uuid[])
-  into v_order_ids
+  -- 잠금 순서 통일: 연결된 주문/송금 id 를 잠금 없이 읽고 id 순으로 먼저 잠근 뒤 bank_deposits 를 잠근다.
+  select coalesce(array_agg(id order by id), '{}'::uuid[]) into v_order_ids
   from public.textbook_orders
   where confirmed_deposit_id = p_deposit_id;
 
-  select coalesce(array_agg(id order by id), '{}'::uuid[])
-  into v_payment_ids
+  select coalesce(array_agg(id order by id), '{}'::uuid[]) into v_payment_ids
   from public.event_payments
-  where confirmed_deposit_id = p_deposit_id
-     or prereg_deposit_id = p_deposit_id;
+  where confirmed_deposit_id = p_deposit_id or prereg_deposit_id = p_deposit_id;
 
   if cardinality(v_order_ids) > 0 then
     perform 1 from public.textbook_orders
@@ -841,6 +680,7 @@ begin
     order by id
     for update;
   end if;
+
   if cardinality(v_payment_ids) > 0 then
     perform 1 from public.event_payments
     where id = any (v_payment_ids)
@@ -848,14 +688,25 @@ begin
     for update;
   end if;
 
-  select * into v_deposit
-  from public.bank_deposits
-  where id = p_deposit_id
-  for update;
-  if not found or v_deposit.status not in ('auto_matched', 'manual_matched') then
+  select * into v_deposit from public.bank_deposits where id = p_deposit_id for update;
+  if not found or private.can_admin_campus(v_deposit.campus_id) is not true then
+    raise exception '입금 내역을 찾을 수 없습니다.';
+  end if;
+  if v_deposit.status not in ('auto_matched', 'manual_matched') then
     raise exception '확인 완료된 입금만 취소할 수 있습니다.';
   end if;
 
+  if exists (
+    select 1 from public.event_payments
+    where id = any (v_payment_ids)
+      and prereg_deposit_id = p_deposit_id
+      and is_paid
+      and confirmed_deposit_id is distinct from p_deposit_id
+  ) then
+    raise exception '잔금 먼저 취소해 주세요.';
+  end if;
+
+  -- 먼저 deposit 을 undone 으로 바꿔 후속 주문/송금 UPDATE 의 sync 트리거가 중복 갱신하지 않게 한다.
   update public.bank_deposits
   set status = 'undone',
       undone_at = now(),
@@ -872,67 +723,27 @@ begin
       and confirmed_deposit_id = p_deposit_id;
   end if;
 
+  -- 남은 연결/금액 기록은 clear_event_payment_deposit_on_unpay 가 정리한다.
   if cardinality(v_payment_ids) > 0 then
     update public.event_payments
-    set is_paid = case
-          when paid_whole_total
-            and confirmed_deposit_id is not distinct from p_deposit_id
-          then false
-          when confirmed_deposit_id is not distinct from p_deposit_id
-          then false
-          else is_paid
-        end,
-        paid_at = case
-          when confirmed_deposit_id is not distinct from p_deposit_id
-          then null else paid_at
-        end,
-        confirmed_by = case
-          when confirmed_deposit_id is not distinct from p_deposit_id
-          then null else confirmed_by
-        end,
-        confirmed_deposit_id = case
-          when confirmed_deposit_id is not distinct from p_deposit_id
-          then null else confirmed_deposit_id
-        end,
-        paid_amount = case
-          when confirmed_deposit_id is not distinct from p_deposit_id
-          then null else paid_amount
-        end,
+    set is_paid = is_paid and confirmed_deposit_id is distinct from p_deposit_id,
         prereg_paid_at = case
-          when prereg_deposit_id is not distinct from p_deposit_id
-          then null else prereg_paid_at
-        end,
-        prereg_confirmed_by = case
-          when prereg_deposit_id is not distinct from p_deposit_id
-          then null else prereg_confirmed_by
-        end,
-        prereg_deposit_id = case
-          when prereg_deposit_id is not distinct from p_deposit_id
-          then null else prereg_deposit_id
-        end,
-        prereg_paid_amount = case
-          when prereg_deposit_id is not distinct from p_deposit_id
-          then null else prereg_paid_amount
-        end,
-        paid_whole_total = case
-          when paid_whole_total
-            and (
-              confirmed_deposit_id is not distinct from p_deposit_id
-              or prereg_deposit_id is not distinct from p_deposit_id
-            )
-          then false else paid_whole_total
+          when prereg_deposit_id is not distinct from p_deposit_id then null
+          else prereg_paid_at
         end
     where id = any (v_payment_ids);
   end if;
 end;
 $$;
 
-alter function private.match_and_confirm_deposit(uuid)
-  rename to match_and_confirm_deposit_legacy;
-
-revoke execute on function private.match_and_confirm_deposit_legacy(uuid)
-from public, anon, authenticated;
-
+-- -----------------------------------------------------------------------------
+-- 자동 매칭 (20261022 의 match_and_confirm_deposit 를 가등록 규칙으로 확장)
+--   * 이벤트 후보의 지불 유형/기간 판정은 event_auto_match_type (= get_event_payment_amount) 이 한다.
+--   * 기간은 이벤트별로 입금 시각(deposited_at)과 수신 시각(received_at) 각각의 Asia/Seoul 날짜로 판정하고,
+--     두 판정이 다르면(가등록 마감일 경계) 자동 확인하지 않고 period_boundary 로 수동 처리한다.
+--   * 후보가 2건 이상이면 종류(교재/이벤트/가등록 이벤트)와 상관없이 모호함으로 처리한다.
+-- 잠금 순서: 캠퍼스 매칭 advisory lock -> textbook_orders(id순) -> event_payments(id순) -> deposit 행.
+-- -----------------------------------------------------------------------------
 create or replace function private.match_and_confirm_deposit(p_deposit_id uuid)
 returns text
 language plpgsql
@@ -943,16 +754,19 @@ declare
   v_campus_id uuid;
   v_deposit public.bank_deposits;
   v_dep_norm text;
-  v_period text;
-  v_received_period text;
-  v_count integer;
+  v_dep_date date;
+  v_recv_date date;
+  v_count int;
+  v_boundary boolean;
+  v_has_event boolean;
+  v_has_textbook boolean;
   v_snapshot jsonb;
-  v_candidate record;
-  v_updated integer;
+  v_cand record;
+  v_event_template text;
+  v_has_homonym boolean := false;
+  v_updated int := 0;
 begin
-  select campus_id into v_campus_id
-  from public.bank_deposits
-  where id = p_deposit_id;
+  select campus_id into v_campus_id from public.bank_deposits where id = p_deposit_id;
   if not found then
     raise exception '입금 내역을 찾을 수 없습니다.';
   end if;
@@ -966,32 +780,22 @@ begin
 
   perform 1 from public.event_payments ep
   join public.events e on e.id = ep.event_id
-  where e.campus_id = v_campus_id
+  where e.campus_id = v_campus_id and not ep.is_paid
   order by ep.id
   for update of ep;
 
-  select * into v_deposit
-  from public.bank_deposits
-  where id = p_deposit_id
-  for update;
-
-  if v_deposit.depositor_name is null
-     or v_deposit.amount is null
-     or v_deposit.deposited_at is null then
-    update public.bank_deposits
-    set status = 'unmatched',
-        match_reason = 'no_candidate',
-        candidate_snapshot = null,
-        matched_at = null,
-        matched_by = null
-    where id = v_deposit.id;
-    return 'unmatched';
+  select * into v_deposit from public.bank_deposits where id = p_deposit_id for update;
+  if not found then
+    raise exception '입금 내역을 찾을 수 없습니다.';
+  end if;
+  if v_deposit.amount is null then
+    raise exception '해석되지 않은 입금은 자동 매칭할 수 없습니다.';
   end if;
   if v_deposit.status not in ('unmatched', 'ambiguous', 'undone') then
     raise exception '다시 매칭할 수 없는 상태입니다.';
   end if;
-  if v_deposit.duplicate_of_id is not null
-     and v_deposit.duplicate_cleared_at is null then
+
+  if v_deposit.duplicate_of_id is not null and v_deposit.duplicate_cleared_at is null then
     update public.bank_deposits
     set status = 'ambiguous',
         match_reason = 'possible_duplicate',
@@ -1002,31 +806,151 @@ begin
     return 'ambiguous';
   end if;
 
-  v_dep_norm := private.normalize_depositor_name(v_deposit.depositor_name);
-
-  select case
-    when exists (
-      select 1 from public.events e
-      where e.campus_id = v_campus_id
-        and e.prereg_amount is not null
-        and ((v_deposit.deposited_at at time zone 'Asia/Seoul')::date <= e.prereg_end_date)
-    ) then 'prereg'
-    else 'full'
-  end into v_period;
-
-  if v_deposit.received_at is not null then
-    select case
-      when exists (
-        select 1 from public.events e
-        where e.campus_id = v_campus_id
-          and e.prereg_amount is not null
-          and ((v_deposit.received_at at time zone 'Asia/Seoul')::date <= e.prereg_end_date)
-      ) then 'prereg'
-      else 'full'
-    end into v_received_period;
+  if v_deposit.depositor_name is null then
+    update public.bank_deposits
+    set status = 'unmatched',
+        match_reason = 'masked_depositor',
+        candidate_snapshot = null,
+        matched_at = null,
+        matched_by = null
+    where id = v_deposit.id;
+    return 'unmatched';
   end if;
-  if v_received_period is not null
-     and v_period <> v_received_period then
+
+  v_dep_norm := private.normalize_depositor_name(v_deposit.depositor_name);
+  if v_dep_norm = '' then
+    update public.bank_deposits
+    set status = 'unmatched',
+        match_reason = 'empty_depositor_name',
+        candidate_snapshot = null,
+        matched_at = null,
+        matched_by = null
+    where id = v_deposit.id;
+    return 'unmatched';
+  end if;
+
+  v_dep_date := (v_deposit.deposited_at at time zone 'Asia/Seoul')::date;
+  v_recv_date := (v_deposit.received_at at time zone 'Asia/Seoul')::date;
+
+  with candidates as (
+    select
+      'event'::text as kind,
+      ep.user_id,
+      e.id as event_id,
+      ep.id as event_payment_id,
+      null::uuid[] as order_ids,
+      case
+        when v_dep_norm = private.normalize_depositor_name(
+          private.render_event_deposit_name(e.deposit_name, p.name, p.student_id)
+        ) then 'exact'
+        else 'prefix'
+      end as match_mode,
+      e.title || ' (' || p.name || ')' as label,
+      v_deposit.amount as amount,
+      t.by_deposited as payment_type,
+      e.prereg_amount is not null as is_prereg,
+      t.by_deposited is distinct from t.by_received as is_boundary
+    from public.event_payments ep
+    join public.events e on e.id = ep.event_id
+    join public.profiles p on p.id = ep.user_id
+    cross join lateral (
+      select
+        private.event_auto_match_type(e.id, ep.id, v_dep_date, v_deposit.amount) as by_deposited,
+        private.event_auto_match_type(e.id, ep.id, v_recv_date, v_deposit.amount) as by_received
+    ) t
+    where e.campus_id = v_deposit.campus_id
+      and not ep.is_paid
+      and p.is_approved
+      and p.deactivated_at is null
+      and (t.by_deposited is not null or t.by_received is not null)
+      and private.depositor_name_matches(
+        v_dep_norm,
+        private.normalize_depositor_name(
+          private.render_event_deposit_name(e.deposit_name, p.name, p.student_id)
+        )
+      )
+
+    union all
+
+    select
+      'textbook_single'::text as kind,
+      o.user_id,
+      null::uuid as event_id,
+      null::uuid as event_payment_id,
+      array[o.id] as order_ids,
+      case
+        when v_dep_norm = private.normalize_depositor_name(p.name) then 'exact'
+        else 'prefix'
+      end as match_mode,
+      p.name || ' 교재 신청' as label,
+      o.total_price as amount,
+      null::text as payment_type,
+      false as is_prereg,
+      false as is_boundary
+    from public.textbook_orders o
+    join public.profiles p on p.id = o.user_id
+    where o.campus_id = v_deposit.campus_id
+      and o.status = 'requested'
+      and o.total_price = v_deposit.amount
+      and p.is_approved
+      and p.deactivated_at is null
+      and private.depositor_name_matches(v_dep_norm, private.normalize_depositor_name(p.name))
+
+    union all
+
+    select
+      'textbook_round_sum'::text as kind,
+      o.user_id,
+      null::uuid as event_id,
+      null::uuid as event_payment_id,
+      array_agg(o.id order by o.id) as order_ids,
+      case
+        when v_dep_norm = private.normalize_depositor_name(p.name) then 'exact'
+        else 'prefix'
+      end as match_mode,
+      p.name || ' 교재 합산 (' || count(*) || '건)' as label,
+      sum(o.total_price)::int as amount,
+      null::text as payment_type,
+      false as is_prereg,
+      false as is_boundary
+    from public.textbook_orders o
+    join public.profiles p on p.id = o.user_id
+    where o.campus_id = v_deposit.campus_id
+      and o.status = 'requested'
+      and o.total_price > 0
+      and p.is_approved
+      and p.deactivated_at is null
+      and private.depositor_name_matches(v_dep_norm, private.normalize_depositor_name(p.name))
+    group by o.user_id, o.round_id, p.name
+    having count(*) >= 2 and sum(o.total_price) = v_deposit.amount
+  )
+  select
+    coalesce(bool_or(is_boundary), false),
+    (count(*) filter (where not is_boundary))::int,
+    coalesce(bool_or(kind = 'event') filter (where not is_boundary), false),
+    coalesce(bool_or(kind <> 'event') filter (where not is_boundary), false),
+    coalesce(
+      jsonb_agg(
+        jsonb_build_object(
+          'kind', kind,
+          'user_id', user_id,
+          'event_id', event_id,
+          'event_payment_id', event_payment_id,
+          'order_ids', order_ids,
+          'match_mode', match_mode,
+          'label', label,
+          'amount', amount,
+          'payment_type', payment_type,
+          'is_prereg', is_prereg
+        )
+        order by kind, event_payment_id, order_ids
+      ) filter (where not is_boundary),
+      '[]'::jsonb
+    )
+  into v_boundary, v_count, v_has_event, v_has_textbook, v_snapshot
+  from (select * from candidates limit 20) limited;
+
+  if v_boundary then
     update public.bank_deposits
     set status = 'unmatched',
         match_reason = 'period_boundary',
@@ -1037,104 +961,24 @@ begin
     return 'unmatched';
   end if;
 
-  with candidates as (
-    select
-      ep.id as event_payment_id,
-      e.id as event_id,
-      ep.user_id,
-      case
-        when ((v_deposit.deposited_at at time zone 'Asia/Seoul')::date
-              <= e.prereg_end_date)
-             and ep.amount_override is null
-             and ep.payment_state = 'none'
-             and v_deposit.amount = e.prereg_amount
-        then 'prereg'
-        when ((v_deposit.deposited_at at time zone 'Asia/Seoul')::date
-              <= e.prereg_end_date)
-             and ep.amount_override is null
-             and ep.payment_state = 'none'
-             and v_deposit.amount =
-                 coalesce(ep.amount_override, e.amount) - e.prereg_discount
-        then 'prereg_and_balance'
-        when ((v_deposit.deposited_at at time zone 'Asia/Seoul')::date
-              > e.prereg_end_date)
-             and ep.payment_state = 'prereg_paid'
-             and v_deposit.amount =
-                 coalesce(ep.amount_override, e.amount)
-                 - e.prereg_discount
-                 - e.prereg_amount
-        then 'balance'
-        when ((v_deposit.deposited_at at time zone 'Asia/Seoul')::date
-              > e.prereg_end_date)
-             and ep.payment_state = 'none'
-             and v_deposit.amount =
-                 coalesce(ep.amount_override, e.amount)
-        then 'full'
-        else null
-      end as payment_type
-    from public.event_payments ep
-    join public.events e on e.id = ep.event_id
-    join public.profiles p on p.id = ep.user_id
-    where e.campus_id = v_campus_id
-      and e.prereg_amount is not null
-      and p.is_approved
-      and p.deactivated_at is null
-      and private.depositor_name_matches(
-        v_dep_norm,
-        private.normalize_depositor_name(
-          private.render_event_deposit_name(e.deposit_name, p.name, p.student_id)
-        )
-      )
-  )
-  select
-    count(*)::int,
-    coalesce(
-      jsonb_agg(
-        jsonb_build_object(
-          'event_payment_id', event_payment_id,
-          'event_id', event_id,
-          'user_id', user_id,
-          'payment_type', payment_type
-        )
-        order by event_payment_id
-      ) filter (where payment_type is not null),
-      '[]'::jsonb
-    )
-  into v_count, v_snapshot
-  from candidates
-  where payment_type is not null;
-
   if v_count = 0 then
-    if exists (
-      select 1
-      from public.event_payments ep
-      join public.events e on e.id = ep.event_id
-      join public.profiles p on p.id = ep.user_id
-      where e.campus_id = v_campus_id
-        and e.prereg_amount is not null
-        and private.depositor_name_matches(
-          v_dep_norm,
-          private.normalize_depositor_name(
-            private.render_event_deposit_name(e.deposit_name, p.name, p.student_id)
-          )
-        )
-    ) then
-      update public.bank_deposits
-      set status = 'unmatched',
-          match_reason = 'no_candidate',
-          candidate_snapshot = null,
-          matched_at = null,
-          matched_by = null
-      where id = v_deposit.id;
-      return 'unmatched';
-    end if;
-    return private.match_and_confirm_deposit_legacy(p_deposit_id);
+    update public.bank_deposits
+    set status = 'unmatched',
+        match_reason = 'no_candidate',
+        candidate_snapshot = null,
+        matched_at = null,
+        matched_by = null
+    where id = v_deposit.id;
+    return 'unmatched';
   end if;
 
   if v_count > 1 then
     update public.bank_deposits
     set status = 'ambiguous',
-        match_reason = 'multiple_candidates',
+        match_reason = case
+          when v_has_event and v_has_textbook then 'cross_type_conflict'
+          else 'multiple_candidates'
+        end,
         candidate_snapshot = v_snapshot,
         matched_at = null,
         matched_by = null
@@ -1143,88 +987,132 @@ begin
   end if;
 
   select
+    x ->> 'kind' as kind,
+    (x ->> 'user_id')::uuid as user_id,
     (x ->> 'event_id')::uuid as event_id,
     (x ->> 'event_payment_id')::uuid as event_payment_id,
-    x ->> 'payment_type' as payment_type
-  into v_candidate
+    case
+      when x -> 'order_ids' is null or jsonb_typeof(x -> 'order_ids') = 'null' then null::uuid[]
+      else array(select jsonb_array_elements_text(x -> 'order_ids')::uuid)
+    end as order_ids,
+    x ->> 'match_mode' as match_mode,
+    x ->> 'payment_type' as payment_type,
+    (x ->> 'is_prereg')::boolean as is_prereg
+  into v_cand
   from jsonb_array_elements(v_snapshot) as x
   limit 1;
 
-  if v_candidate.payment_type = 'prereg' then
-    update public.event_payments
-    set prereg_paid_at = now(),
-        prereg_confirmed_by = auth.uid(),
-        prereg_deposit_id = v_deposit.id,
-        prereg_paid_amount = (
-          select prereg_amount from public.events
-          where id = v_candidate.event_id
+  -- 비활성화된 동명이인 회원이 입금했을 가능성까지 고려해 승인된 동명이인이 있으면 검토로 보낸다.
+  if v_cand.kind = 'event' then
+    select deposit_name into v_event_template from public.events where id = v_cand.event_id;
+    select exists (
+      select 1 from public.profiles p2
+      where p2.campus_id = v_deposit.campus_id
+        and p2.id <> v_cand.user_id
+        and p2.is_approved
+        and private.depositor_name_matches(
+          v_dep_norm,
+          private.normalize_depositor_name(
+            private.render_event_deposit_name(v_event_template, p2.name, p2.student_id)
+          )
         )
-    where id = v_candidate.event_payment_id
-      and payment_state = 'none';
-  elsif v_candidate.payment_type = 'prereg_and_balance' then
-    update public.event_payments
-    set prereg_paid_at = now(),
-        prereg_confirmed_by = auth.uid(),
-        prereg_deposit_id = v_deposit.id,
-        prereg_paid_amount = (
-          select prereg_amount from public.events
-          where id = v_candidate.event_id
-        ),
-        is_paid = true,
-        paid_at = now(),
-        confirmed_by = auth.uid(),
-        confirmed_deposit_id = v_deposit.id,
-        paid_amount = v_deposit.amount,
-        paid_whole_total = true
-    where id = v_candidate.event_payment_id
-      and payment_state = 'none';
-  elsif v_candidate.payment_type = 'balance' then
-    update public.event_payments
-    set is_paid = true,
-        paid_at = now(),
-        confirmed_by = auth.uid(),
-        confirmed_deposit_id = v_deposit.id,
-        paid_amount = v_deposit.amount
-    where id = v_candidate.event_payment_id
-      and payment_state = 'prereg_paid';
+    ) into v_has_homonym;
   else
-    update public.event_payments
-    set is_paid = true,
-        paid_at = now(),
-        confirmed_by = auth.uid(),
-        confirmed_deposit_id = v_deposit.id,
-        paid_amount = v_deposit.amount
-    where id = v_candidate.event_payment_id
-      and payment_state = 'none';
+    select exists (
+      select 1 from public.profiles p2
+      where p2.campus_id = v_deposit.campus_id
+        and p2.id <> v_cand.user_id
+        and p2.is_approved
+        and private.depositor_name_matches(v_dep_norm, private.normalize_depositor_name(p2.name))
+    ) into v_has_homonym;
   end if;
 
-  get diagnostics v_updated = row_count;
-  if v_updated <> 1 then
+  if v_has_homonym then
     update public.bank_deposits
     set status = 'ambiguous',
-        match_reason = 'state_race',
-        candidate_snapshot = null,
+        match_reason = 'same_name_members',
+        candidate_snapshot = v_snapshot,
         matched_at = null,
         matched_by = null
     where id = v_deposit.id;
     return 'ambiguous';
   end if;
 
+  if v_cand.kind = 'event' then
+    -- 가등록 이벤트의 payment_type 은 상태 조건(CAS)과 함께 apply_event_payment 가 검증한다.
+    perform private.apply_event_payment(
+      v_cand.event_payment_id, v_cand.payment_type, v_deposit.id, v_deposit.amount
+    );
+  else
+    update public.textbook_orders
+    set status = 'paid',
+        confirmed_deposit_id = v_deposit.id
+    where id = any (v_cand.order_ids)
+      and status = 'requested';
+    get diagnostics v_updated = row_count;
+    if v_updated <> cardinality(v_cand.order_ids) then
+      raise exception '교재 신청 상태를 업데이트하지 못했습니다 (expected=%, actual=%).',
+        cardinality(v_cand.order_ids), v_updated;
+    end if;
+  end if;
+
   update public.bank_deposits
   set status = 'auto_matched',
-      match_reason = 'event_' || v_candidate.payment_type,
-      candidate_snapshot = v_snapshot,
+      match_reason = v_cand.match_mode || '_' || v_cand.kind
+        || case when v_cand.is_prereg then '_' || v_cand.payment_type else '' end,
+      candidate_snapshot = null,
       matched_at = now(),
       matched_by = null
   where id = v_deposit.id;
+
   return 'auto_matched';
 end;
 $$;
 
-revoke execute on function private.match_and_confirm_deposit(uuid)
-from public, anon, authenticated;
+-- -----------------------------------------------------------------------------
+-- 요약 뷰: 기존 컬럼은 그대로 두고 끝에만 컬럼을 추가한다.
+--   가등록이 없는 이벤트의 collected_amount / expected_amount 는 기존 계산과 같다.
+--   가등록 이벤트는 기록된 납부액(가등록 입금 + 완납 총액)과 할인 적용 후 기대액으로 계산한다.
+--   prereg_count: 가등록 입금자(잔금 여부 무관) / prereg_collected: 가등록 입금 합계
+--   balance_paid_count: 가등록 후 완납한 회원(잔금 또는 합산) / full_paid_count: 가등록 없이 완납한 회원
+--   collected_amount_v2: 모든 이벤트에 대해 기록된 납부액 기준 수금액
+-- -----------------------------------------------------------------------------
+create or replace view public.event_payment_summaries
+with (security_invoker = true)
+as
+select
+  e.id as event_id,
+  count(p.id)::int as target_count,
+  (count(p.id) filter (where p.is_paid))::int as paid_count,
+  coalesce(sum(
+    case
+      when e.prereg_amount is null then coalesce(p.amount_override, e.amount)
+      else coalesce(p.paid_amount, coalesce(p.amount_override, e.amount))
+    end
+  ) filter (where p.is_paid), 0)::bigint
+  + coalesce(sum(p.prereg_paid_amount) filter (where not p.is_paid and e.prereg_amount is not null), 0)::bigint
+    as collected_amount,
+  coalesce(sum(
+    case
+      when e.prereg_amount is not null and p.prereg_paid_at is not null
+        then greatest(coalesce(p.amount_override, e.amount) - e.prereg_discount, 0)
+      else coalesce(p.amount_override, e.amount)
+    end
+  ), 0)::bigint as expected_amount,
+  (count(p.id) filter (where p.prereg_paid_at is not null))::int as prereg_count,
+  coalesce(sum(p.prereg_paid_amount), 0)::bigint as prereg_collected,
+  (count(p.id) filter (where p.is_paid and p.prereg_paid_at is not null))::int as balance_paid_count,
+  (count(p.id) filter (where p.is_paid and p.prereg_paid_at is null))::int as full_paid_count,
+  coalesce(sum(coalesce(p.paid_amount, coalesce(p.amount_override, e.amount))) filter (where p.is_paid), 0)::bigint
+  + coalesce(sum(p.prereg_paid_amount) filter (where not p.is_paid), 0)::bigint
+    as collected_amount_v2
+from public.events e
+left join public.event_payments p on p.event_id = e.id
+group by e.id;
 
-drop trigger if exists event_payments_sync_deposit_unlink_delete on public.event_payments;
-create trigger event_payments_sync_deposit_unlink_delete
-  after delete on public.event_payments
-  for each row execute function private.sync_deposit_after_unlink();
+-- 새 private 함수는 API 롤이 직접 실행하지 못하게 한다.
+revoke execute on function
+  private.guard_event_prereg_off(),
+  private.event_auto_match_type(uuid, uuid, date, integer),
+  private.apply_event_payment(uuid, text, uuid, integer)
+from public, anon, authenticated;
