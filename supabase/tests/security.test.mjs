@@ -86,6 +86,7 @@ describe('스키마 회귀 검사', () => {
       'public.admin_set_textbook_received',
       'public.admin_shift_textbook_orders',
       'public.admin_undo_deposit',
+      'public.admin_undo_event_payment_paid',
       'public.admin_update_deposit_settings',
       'public.admin_update_order_status',
       'public.cancel_textbook_order',

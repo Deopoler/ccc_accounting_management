@@ -1,6 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/supabase/postgrest_ext.dart';
+import '../../../core/utils/app_exception.dart';
 import '../domain/event.dart';
 
 const _paymentColumns =
@@ -92,26 +93,39 @@ class EventRepository {
   }
 
   /// 송금 여부 변경. 확인 시각/확인자는 DB 트리거가 기록한다.
-  Future<void> setPaid(String paymentId, {required bool isPaid}) => _client
-      .rpc('admin_set_event_payment_paid', params: {
+  Future<void> setPaid(String paymentId, {required bool isPaid}) {
+    if (isPaid) {
+      return _client.rpc<void>('admin_set_event_payment_paid', params: {
         'p_payment_id': paymentId,
-        'p_expected_state': isPaid ? 'none' : 'full_paid',
-        'p_payment_type': isPaid ? 'full' : 'full',
-      })
-      .then((_) {});
+        'p_expected_state': 'none',
+        'p_payment_type': 'full',
+      });
+    }
+    return _client.rpc<void>('admin_undo_event_payment_paid', params: {
+      'p_payment_id': paymentId,
+      'p_expected_state': 'full_paid',
+    });
+  }
 
   /// 이 회원에게만 적용할 금액. null 이면 이벤트 기본 금액으로 되돌린다.
   Future<void> setAmountOverride(
     String paymentId,
     int? oldAmount,
     int? amount,
-  ) => _client
-      .rpc('admin_set_event_payment_override', params: {
+  ) async {
+    try {
+      await _client.rpc<void>('admin_set_event_payment_override', params: {
         'p_payment_id': paymentId,
         'p_old_amount': oldAmount,
         'p_amount': amount,
-      })
-      .then((_) {});
+      });
+    } on PostgrestException catch (e) {
+      if (e.code == 'P0009') {
+        throw const AppException('회원 금액이 변경되었습니다. 새로고침 후 다시 시도해 주세요.');
+      }
+      rethrow;
+    }
+  }
 
   Future<void> addTargets(String eventId, Iterable<String> userIds) => _client
       .from('event_payments')

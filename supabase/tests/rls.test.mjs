@@ -275,7 +275,7 @@ describe('이벤트 송금', () => {
     assert.equal(rows[0].confirmed_by, admin);
     assert.ok(rows[0].paid_at instanceof Date);
 
-    await asUser(db, admin, `select public.admin_set_event_payment_paid($1, 'full_paid', 'full')`, [alicePayment.id]);
+    await asUser(db, admin, `select public.admin_undo_event_payment_paid($1, 'full_paid')`, [alicePayment.id]);
     ({ rows } = await db.query('select * from public.event_payments where event_id = $1 and user_id = $2', [eventId, alice]));
     assert.equal(rows[0].confirmed_by, null);
     assert.equal(rows[0].paid_at, null);

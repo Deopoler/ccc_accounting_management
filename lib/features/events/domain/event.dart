@@ -280,12 +280,16 @@ class EventPayment {
       );
     }
 
-    final period = !depositDate.isBefore(event.preregEndDate!) &&
-            !depositDate.isAfter(event.preregEndDate!)
+    final depositDay = DateTime(depositDate.year, depositDate.month, depositDate.day);
+    final preregEndDay = DateTime(
+      event.preregEndDate!.year,
+      event.preregEndDate!.month,
+      event.preregEndDate!.day,
+    );
+    final period = depositDay.isBefore(preregEndDay) ||
+            depositDay.isAtSameMomentAs(preregEndDay)
         ? 'prereg'
-        : depositDate.isBefore(event.preregEndDate!)
-            ? 'prereg'
-            : 'full';
+        : 'full';
     final state = paymentState ??
         (isPaid
             ? EventPaymentState.fullPaid
