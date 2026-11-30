@@ -87,9 +87,10 @@ class _MutableCampusNotifier extends Notifier<String?> {
   void setCampus(String? campusId) => state = campusId;
 }
 
-final _mutableCampusProvider = NotifierProvider<_MutableCampusNotifier, String?>(
-  _MutableCampusNotifier.new,
-);
+final _mutableCampusProvider =
+    NotifierProvider<_MutableCampusNotifier, String?>(
+      _MutableCampusNotifier.new,
+    );
 
 class _FakeOrdersRepo implements TextbookRepository {
   _FakeOrdersRepo(List<TextbookOrder> initial)
@@ -211,7 +212,9 @@ class _FakeOrdersRepo implements TextbookRepository {
     required bool shipped,
     required bool expectedReceived,
   }) async {
-    calls.add('setShipped $orderId shipped=$shipped expectedReceived=$expectedReceived');
+    calls.add(
+      'setShipped $orderId shipped=$shipped expectedReceived=$expectedReceived',
+    );
     if (setShippedError != null) {
       final err = setShippedError!;
       setShippedError = null;
@@ -345,7 +348,12 @@ Future<ProviderContainer> _pumpOrders(
         currentProfileProvider.overrideWith((ref) async => _adminProfile),
         campusesProvider.overrideWith(
           (ref) async => const [
-            Campus(id: 'k', code: 'kaist', name: 'KAIST', emailDomain: 'k.local'),
+            Campus(
+              id: 'k',
+              code: 'kaist',
+              name: 'KAIST',
+              emailDomain: 'k.local',
+            ),
             Campus(id: 's', code: 'snu', name: '서울대', emailDomain: 's.local'),
           ],
         ),
@@ -466,9 +474,7 @@ void main() {
       );
 
       // 입금확인 칩 선택 -> 목록은 1건으로 줄지만 모든 상태 칩 숫자는 유지된다.
-      await tester.tap(
-        find.descendant(of: chips, matching: find.text('입금확인')),
-      );
+      await tester.tap(find.descendant(of: chips, matching: find.text('입금확인')));
       await tester.pumpAndSettle();
 
       expect(find.text('신청 1건'), findsOneWidget);
@@ -513,19 +519,14 @@ void main() {
         findsNothing,
       );
       expect(
-        find.descendant(
-          of: chips,
-          matching: find.bySemanticsLabel('불러오는 중'),
-        ),
+        find.descendant(of: chips, matching: find.bySemanticsLabel('불러오는 중')),
         findsNothing,
       );
     });
   });
 
   group('교재별 집계 아코디언', () {
-    testWidgets('기본 접힘, 취소 제외 합계, 탭 및 키보드 Enter/Space 토글과 시맨틱', (
-      tester,
-    ) async {
+    testWidgets('기본 접힘, 취소 제외 합계, 탭 및 키보드 Enter/Space 토글과 시맨틱', (tester) async {
       final repo = _FakeOrdersRepo([
         _makeOrder(
           id: 'o1',
@@ -666,10 +667,11 @@ void main() {
             find.byType(PopupMenuItem<OrderStatus>),
           )
           .toList();
-      expect(
-        menuItems.map((e) => e.value).toList(),
-        [OrderStatus.requested, OrderStatus.paid, OrderStatus.cancelled],
-      );
+      expect(menuItems.map((e) => e.value).toList(), [
+        OrderStatus.requested,
+        OrderStatus.paid,
+        OrderStatus.cancelled,
+      ]);
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
 
@@ -683,13 +685,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.widgetWithText(OutlinedButton, '이전 회차로'), findsNothing);
 
-      // 모바일: 0건 선택 시 '전체 선택'만 보이고 일괄 버튼은 숨김, 카드 체크박스 3개(선택+배송+수령)
+      // 모바일: 0건 선택 시 '전체 선택'만 보이고 일괄 버튼은 숨김
       await _pumpOrders(tester, repo, size: const Size(360, 800));
       expect(find.text('전체 선택'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, '이전 회차로'), findsNothing);
       expect(find.text('자동 확인'), findsOneWidget);
-      // 전체선택 1 + 카드 선택 1 + 배송 1 + 수령 1 = 4
-      expect(find.byType(Checkbox), findsNWidgets(4));
+      // 체크박스는 전체선택 1 + 카드 선택 1뿐. 입금확인·배송·수령·취소는 가로 토글.
+      expect(find.byType(Checkbox), findsNWidgets(2));
+      final toggles = ['입금확인', '배송', '수령', '취소'];
+      final tops = [
+        for (final t in toggles)
+          tester.getTopLeft(find.bySemanticsLabel('홍길동 $t')).dy,
+      ];
+      expect(tops.toSet().length, 1, reason: '토글 4개는 같은 줄(가로)에 있다');
     });
   });
 
@@ -701,18 +709,14 @@ void main() {
       await _pumpOrders(tester, repo);
 
       // 서버에서 다른 관리자가 먼저 취소 처리함
-      repo.orders = [
-        _makeOrder(id: 'o1', status: OrderStatus.cancelled),
-      ];
+      repo.orders = [_makeOrder(id: 'o1', status: OrderStatus.cancelled)];
 
       await _selectRowStatus(tester, OrderStatus.paid);
       expect(repo.calls, isEmpty);
       expect(find.textContaining('변경됨, 다시 확인'), findsOneWidget);
     });
 
-    testWidgets('재조회 중 캠퍼스가 바뀌면 작업을 중단하고 이전 캠퍼스 데이터로 덮어쓰지 않는다', (
-      tester,
-    ) async {
+    testWidgets('재조회 중 캠퍼스가 바뀌면 작업을 중단하고 이전 캠퍼스 데이터로 덮어쓰지 않는다', (tester) async {
       final repo = _FakeOrdersRepo([
         _makeOrder(id: 'o1', status: OrderStatus.requested),
       ]);
@@ -860,9 +864,7 @@ void main() {
       expect(find.textContaining('변경됨, 다시 확인'), findsOneWidget);
     });
 
-    testWidgets('백그라운드 새로고침 중과 작업 진행 중에는 모든 금액 컨트롤이 비활성화된다', (
-      tester,
-    ) async {
+    testWidgets('백그라운드 새로고침 중과 작업 진행 중에는 모든 금액 컨트롤이 비활성화된다', (tester) async {
       final repo = _FakeOrdersRepo([
         _makeOrder(id: 'o1', status: OrderStatus.requested, name: '회원1'),
         _makeOrder(id: 'o2', status: OrderStatus.requested, name: '회원2'),
@@ -1316,7 +1318,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(repo2.calls, ['shippedMany false o1,o2 confirmed=o1']);
-      expect(repo2.orders.every((o) => !o.isShipped && o.receivedAt == null), isTrue);
+      expect(
+        repo2.orders.every((o) => !o.isShipped && o.receivedAt == null),
+        isTrue,
+      );
     });
   });
 

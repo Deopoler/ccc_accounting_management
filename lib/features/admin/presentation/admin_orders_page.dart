@@ -16,6 +16,7 @@ import '../../textbooks/data/textbook_repository.dart';
 import '../../textbooks/domain/order_filter.dart';
 import '../../textbooks/domain/order_round.dart';
 import '../../textbooks/domain/textbook.dart';
+import '../../textbooks/presentation/widgets/order_widgets.dart';
 import '../../textbooks/domain/textbook_order.dart';
 import '../../textbooks/presentation/round_deadline_form.dart';
 import '../../textbooks/presentation/textbook_providers.dart';
@@ -364,9 +365,7 @@ class _AdminOrdersPageState extends ConsumerState<AdminOrdersPage> {
           final linked = targets
               .where((o) => o.isAutoConfirmed || o.confirmedDepositId != null)
               .length;
-          return linked == 0
-              ? ''
-              : '\n연결된 입금 $linked건의 입금 연결 해제가 함께 처리됩니다.';
+          return linked == 0 ? '' : '\n연결된 입금 $linked건의 입금 연결 해제가 함께 처리됩니다.';
         }(),
         (OrderBulkField.shipped, false) => () {
           final lost = targets.where((o) => o.receivedAt != null).length;
@@ -558,8 +557,9 @@ class _AdminOrdersPageState extends ConsumerState<AdminOrdersPage> {
         (currentRoundAsync.hasError && !currentRoundAsync.isLoading)
         ? currentRoundAsync.error
         : null;
-    final roundsListError =
-        (roundList.hasError && !roundList.isLoading) ? roundList.error : null;
+    final roundsListError = (roundList.hasError && !roundList.isLoading)
+        ? roundList.error
+        : null;
     final roundReady =
         activeCampusId != null &&
         currentRoundAsync.hasUsableValue &&
@@ -664,10 +664,7 @@ class _AdminOrdersPageState extends ConsumerState<AdminOrdersPage> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              TextbookTallyAccordion(
-                orders: filtered,
-                textbookId: _textbookId,
-              ),
+              TextbookTallyAccordion(orders: filtered, textbookId: _textbookId),
               const SizedBox(height: 16),
               SectionTitle(
                 '신청 ${filtered.length}건',
@@ -1408,14 +1405,10 @@ class _OrderCard extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    OrderStatusMenu(
-                      order: order,
-                      enabled: enabled,
-                      onStatus: onStatus,
-                    ),
+                    OrderStatusChip(order.status),
                     if (order.isAutoConfirmed)
                       Padding(
-                        padding: const EdgeInsets.only(right: 4),
+                        padding: const EdgeInsets.only(top: 2),
                         child: Text(
                           '자동 확인',
                           style: TextStyle(
@@ -1446,32 +1439,163 @@ class _OrderCard extends StatelessWidget {
                     '${formatWon(order.totalPrice)} · ${formatDateTime(order.createdAt)}',
                     style: theme.textTheme.bodySmall,
                   ),
+                  const SizedBox(height: 8),
+                  _OrderToggleRow(
+                    order: order,
+                    enabled: enabled,
+                    onStatus: onStatus,
+                    onShipped: onShipped,
+                    onReceived: onReceived,
+                  ),
+                  const SizedBox(height: 6),
                   Row(
                     children: [
+                      const Text('배송 '),
                       Expanded(child: _ShippedText(order)),
-                      const Text('배송'),
-                      _ShippedCheckbox(
-                        order: order,
-                        enabled: enabled,
-                        onShipped: onShipped,
-                      ),
                     ],
                   ),
                   Row(
                     children: [
+                      const Text('수령 '),
                       Expanded(child: _ReceiptText(order)),
-                      const Text('수령'),
-                      _ReceivedCheckbox(
-                        order: order,
-                        enabled: enabled,
-                        onReceived: onReceived,
-                      ),
                     ],
                   ),
                 ],
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 모바일 카드의 상태 토글. 입금확인·배송·수령·취소를 가로 한 줄로 나란히 둔다.
+class _OrderToggleRow extends StatelessWidget {
+  const _OrderToggleRow({
+    required this.order,
+    required this.enabled,
+    required this.onStatus,
+    required this.onShipped,
+    required this.onReceived,
+  });
+
+  final TextbookOrder order;
+  final bool enabled;
+  final OnOrderStatus onStatus;
+  final _OnToggle onShipped;
+  final _OnToggle onReceived;
+
+  @override
+  Widget build(BuildContext context) {
+    final cancelled = order.status == OrderStatus.cancelled;
+    final who = order.member?.name ?? '신청';
+    final toggles = <Widget>[
+      _StateToggle(
+        label: '입금확인',
+        semanticLabel: '$who 입금확인',
+        selected: order.status == OrderStatus.paid,
+        onChanged: !enabled
+            ? null
+            : (v) =>
+                  onStatus(order, v ? OrderStatus.paid : OrderStatus.requested),
+      ),
+      _StateToggle(
+        label: '배송',
+        semanticLabel: '$who 배송',
+        selected: order.isShipped,
+        onChanged: !enabled || cancelled ? null : (v) => onShipped(order, v),
+      ),
+      _StateToggle(
+        label: '수령',
+        semanticLabel: '$who 수령',
+        selected: order.receivedAt != null,
+        onChanged: !enabled || cancelled || !order.isShipped
+            ? null
+            : (v) => onReceived(order, v),
+      ),
+      _StateToggle(
+        label: '취소',
+        semanticLabel: '$who 취소',
+        selected: cancelled,
+        destructive: true,
+        onChanged: !enabled
+            ? null
+            : (v) => onStatus(
+                order,
+                v ? OrderStatus.cancelled : OrderStatus.requested,
+              ),
+      ),
+    ];
+    return Row(
+      children: [
+        for (var i = 0; i < toggles.length; i++) ...[
+          if (i > 0) const SizedBox(width: 6),
+          Expanded(child: toggles[i]),
+        ],
+      ],
+    );
+  }
+}
+
+/// 켜짐/꺼짐이 색만이 아니라 테두리 두께·글자 굵기로도 구분되는 토글 버튼.
+class _StateToggle extends StatelessWidget {
+  const _StateToggle({
+    required this.label,
+    required this.semanticLabel,
+    required this.selected,
+    required this.onChanged,
+    this.destructive = false,
+  });
+
+  final String label;
+  final String semanticLabel;
+  final bool selected;
+  final bool destructive;
+  final void Function(bool value)? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final on = destructive ? c.error : c.primary;
+    final disabled = onChanged == null;
+    return Semantics(
+      container: true,
+      button: true,
+      toggled: selected,
+      enabled: !disabled,
+      label: semanticLabel,
+      excludeSemantics: true,
+      onTap: disabled ? null : () => onChanged!(!selected),
+      child: Opacity(
+        opacity: disabled ? 0.5 : 1,
+        child: Material(
+          color: selected ? on.withValues(alpha: 0.12) : Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.sm),
+            side: BorderSide(
+              color: selected ? on : c.border,
+              width: selected ? 1.5 : 1,
+            ),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(AppRadius.sm),
+            onTap: disabled ? null : () => onChanged!(!selected),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Center(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? on : c.textSecondary,
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -1764,11 +1888,7 @@ class _OrdersLoadingSection extends StatelessWidget {
                               announce: false,
                             ),
                           ),
-                          SkeletonBox(
-                            width: 56,
-                            height: 22,
-                            announce: false,
-                          ),
+                          SkeletonBox(width: 56, height: 22, announce: false),
                         ],
                       ),
                       SizedBox(height: 8),
