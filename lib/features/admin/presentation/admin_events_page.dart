@@ -336,7 +336,6 @@ class _EventFormDialogState extends State<_EventFormDialog> {
                   ],
                   TextFormField(
                     controller: _title,
-                    autofocus: true,
                     decoration: const InputDecoration(labelText: '이벤트명'),
                     validator: (v) => (v == null || v.trim().isEmpty)
                         ? '이벤트명을 입력해 주세요.'

@@ -834,7 +834,6 @@ class _AmountDialogState extends State<_AmountDialog> {
                   const SizedBox(height: 16),
                   TextFormField(
                     controller: _amount,
-                    autofocus: true,
                     decoration: const InputDecoration(
                       labelText: '금액',
                       suffixText: '원',

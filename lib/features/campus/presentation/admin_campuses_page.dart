@@ -228,7 +228,6 @@ class _NewCampusDialogState extends State<_NewCampusDialog> {
                 children: [
                   TextFormField(
                     controller: _name,
-                    autofocus: true,
                     decoration: const InputDecoration(labelText: '이름 (예: 서울대)'),
                     validator: (v) {
                       final t = v?.trim() ?? '';

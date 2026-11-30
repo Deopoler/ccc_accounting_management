@@ -78,7 +78,6 @@ class _FeedbackDialogState extends ConsumerState<FeedbackDialog> {
               const SizedBox(height: 16),
               TextField(
                 controller: _controller,
-                autofocus: true,
                 enabled: !_busy,
                 minLines: 5,
                 maxLines: 10,

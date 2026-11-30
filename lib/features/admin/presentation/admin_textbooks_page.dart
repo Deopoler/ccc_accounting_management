@@ -671,7 +671,6 @@ class _NameDialogState extends State<_NameDialog> {
               padding: const EdgeInsets.only(top: 6),
               child: TextFormField(
                 controller: _name,
-                autofocus: true,
                 decoration: const InputDecoration(labelText: '이름'),
                 validator: (v) {
                   final n = v?.trim() ?? '';
@@ -802,7 +801,6 @@ class _TextbookFormDialogState extends State<_TextbookFormDialog> {
                   const SizedBox(height: 16),
                   TextFormField(
                     controller: _title,
-                    autofocus: true,
                     decoration: const InputDecoration(labelText: '교재명'),
                     validator: (v) =>
                         (v == null || v.trim().isEmpty) ? '교재명을 입력해 주세요.' : null,

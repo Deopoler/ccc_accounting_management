@@ -24,6 +24,7 @@ import '../push/web_push.dart';
 import '../widgets/app_shell.dart';
 import '../widgets/not_found_page.dart';
 import 'auth_guard.dart';
+import 'popup_back_observer.dart';
 import 'routes.dart';
 
 final routerProvider = Provider<GoRouter>((ref) {
@@ -48,6 +49,7 @@ final routerProvider = Provider<GoRouter>((ref) {
   final router = GoRouter(
     initialLocation: AppRoutes.home,
     refreshListenable: refresh,
+    observers: [PopupBackObserver()],
     redirect: (context, state) {
       return authRedirect((
         signedIn: ref.read(currentUserIdProvider) != null,
