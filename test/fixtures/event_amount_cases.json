@@ -402,6 +402,38 @@
         "expectedAmount": 20000,
         "remaining": 20000
       }
+    },
+    {
+      "name": "가등록 설정이 꺼진 이벤트에 가등록 입금이 남아 있으면 그만큼 뺀 금액이 남는다",
+      "event": "plain",
+      "state": "prereg_paid",
+      "preregSlot": true,
+      "preregPaidAmount": 30000,
+      "override": null,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 50000,
+        "remaining": 20000
+      }
+    },
+    {
+      "name": "가등록 입금이 전체 금액보다 크면 남은 금액은 0 미만이 되지 않는다",
+      "event": "plain",
+      "state": "prereg_paid",
+      "preregSlot": true,
+      "preregPaidAmount": 30000,
+      "override": 20000,
+      "date": "2026-10-03",
+      "depositAmount": null,
+      "expect": {
+        "period": "full",
+        "payableType": "full",
+        "expectedAmount": 20000,
+        "remaining": 0
+      }
     }
   ]
 }

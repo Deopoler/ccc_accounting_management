@@ -306,7 +306,8 @@ class EventPayment {
         period: depositDate == null ? 'none' : 'full',
         payableType: 'full',
         expectedAmount: full,
-        remaining: isFullPaid ? 0 : full,
+        // 가등록 설정이 꺼진 뒤에도 남아 있는 가등록 입금은 남은 금액에서 뺀다(0 미만 없음).
+        remaining: isFullPaid ? 0 : max(full - (preregPaidAmount ?? 0), 0),
       );
     }
 
@@ -413,8 +414,10 @@ class EventSummary {
           : full;
       if (p.isPaid) {
         paid++;
-        collected += event.hasPrereg ? (p.paidAmount ?? full) : full;
-      } else if (event.hasPrereg) {
+        collected += event.hasPrereg || p.preregPaidAt != null
+            ? (p.paidAmount ?? full)
+            : full;
+      } else {
         collected += p.preregPaidAmount ?? 0;
       }
     }

@@ -205,7 +205,8 @@ Deno.serve(async (req) => {
     p_bank_code: settings.bank_code,
     p_dedupe_key: dedupeKey,
     p_raw_hash: rawHash,
-    p_deposited_at: depositedAt.toISOString(),
+    // 알림에 입금 시각이 없으면 null 을 보내 DB 가 추정 시각(deposited_at_inferred)으로 표시한다.
+    p_deposited_at: tsSupplied ? depositedAt.toISOString() : null,
   };
 
   if (parsed.kind === 'deposit') {

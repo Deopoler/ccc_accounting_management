@@ -10,6 +10,8 @@
 --     두 슬롯을 같은 입금으로 채우고 paid_whole_total 을 켠다.
 --   * 금액 규칙은 get_event_payment_amount 하나가 정한다(Dart 미러: lib/features/events/domain/event.dart).
 --   * 송금 상태/개인 금액 변경은 관리자 RPC 로만 가능하다(CAS, 실패 시 P0009).
+--   * 입금 후에도 이벤트 금액/할인/가등록 설정(끄기 포함)을 바꿀 수 있다. 기록된 납부액은 그대로 두고,
+--     바뀐 설정 기준의 기대액과 기록액의 차이를 함수/요약 뷰로 보여준다.
 --
 -- 잠금 순서(전 구간 공통): 캠퍼스 매칭 advisory lock -> textbook_orders(id순) -> event_payments(id순) -> bank_deposits.
 -- =============================================================================
@@ -41,29 +43,6 @@ alter table public.events
 grant insert (prereg_amount, prereg_discount, prereg_end_date),
       update (prereg_amount, prereg_discount, prereg_end_date)
   on public.events to authenticated;
-
--- 가등록 입금이 기록된 뒤에는 가등록 설정을 끌 수 없다(기록된 가등록 상태가 설명되지 않게 된다).
-create function private.guard_event_prereg_off()
-returns trigger
-language plpgsql
-set search_path = ''
-as $$
-begin
-  if exists (
-    select 1 from public.event_payments
-    where event_id = old.id and prereg_paid_at is not null
-  ) then
-    raise exception '가등록 입금이 기록된 이벤트는 가등록 설정을 끌 수 없습니다.';
-  end if;
-  return new;
-end;
-$$;
-
-create trigger events_guard_prereg_off
-  before update of prereg_amount on public.events
-  for each row
-  when (old.prereg_amount is not null and new.prereg_amount is null)
-  execute function private.guard_event_prereg_off();
 
 -- -----------------------------------------------------------------------------
 -- event_payments
@@ -98,7 +77,7 @@ create unique index event_payments_prereg_deposit_unique
 -- -----------------------------------------------------------------------------
 -- 금액 규칙: 기간 / 지불 유형 / 기대 금액 (단일 기준)
 --   기간: 입금일(Asia/Seoul 날짜, 호출자가 계산해 넘김) <= prereg_end_date 이면 prereg, 이후 full.
---         날짜가 없으면 none. 가등록이 없는 이벤트는 날짜가 있으면 항상 full.
+--         날짜가 없으면 none. 가등록이 없는 이벤트는 날짜가 있으면 항상 full(유형 full, 기대 금액 = 유효 전체 금액).
 --   유형: 완납이면 full, 가등록 입금 상태면 balance, 아니면 가등록 기간 prereg / 그 외 full.
 --         가등록 기간 + 미입금 상태에서 p_deposit_amount 가 할인 총액이면 prereg_and_balance (합산).
 --   개인 금액이 너무 낮아 할인 총액/잔금이 0 이하가 되면 expected/remaining 은 0 (자동 매칭 불가, 수동만).
@@ -126,13 +105,15 @@ declare
   v_full integer;
   v_state text;
   v_prereg_paid boolean;
+  v_prereg_paid_amount integer;
   v_discounted integer;
   v_balance integer;
 begin
   select e.prereg_amount, e.prereg_discount, e.prereg_end_date,
          coalesce(ep.amount_override, e.amount), ep.payment_state,
-         ep.prereg_paid_at is not null
-  into v_prereg_amount, v_discount, v_end_date, v_full, v_state, v_prereg_paid
+         ep.prereg_paid_at is not null, ep.prereg_paid_amount
+  into v_prereg_amount, v_discount, v_end_date, v_full, v_state, v_prereg_paid,
+       v_prereg_paid_amount
   from public.event_payments ep
   join public.events e on e.id = ep.event_id
   where ep.id = p_event_payment_id and e.id = p_event_id;
@@ -144,7 +125,11 @@ begin
     period := case when p_deposit_date is null then 'none' else 'full' end;
     payable_type := 'full';
     expected_amount := v_full;
-    remaining := case when v_state = 'full_paid' then 0 else v_full end;
+    -- 가등록 설정이 꺼진 이벤트에 가등록 입금이 남아 있으면 그만큼 뺀 금액이 남은 금액이다(0 미만 없음).
+    remaining := case
+      when v_state = 'full_paid' then 0
+      else greatest(v_full - coalesce(v_prereg_paid_amount, 0), 0)
+    end;
     return next;
     return;
   end if;
@@ -211,7 +196,9 @@ as $$
     when r.period = 'prereg'
          and r.payable_type in ('prereg', 'prereg_and_balance')
          and ep.amount_override is null then r.payable_type
-    when r.period = 'full' and r.payable_type in ('balance', 'full') then r.payable_type
+    when r.period = 'full'
+         and (r.payable_type = 'balance'
+              or (r.payable_type = 'full' and ep.payment_state = 'none')) then r.payable_type
   end
   from public.event_payments ep
   cross join lateral public.get_event_payment_amount(p_event_id, p_payment_id, p_date, p_amount) r
@@ -432,6 +419,9 @@ begin
     raise exception '송금 상태가 변경됨, 다시 확인해 주세요.' using errcode = 'P0009';
   end if;
 
+  if v_event.prereg_amount is null and v_payment.payment_state = 'prereg_paid' then
+    raise exception '가등록 설정이 꺼진 이벤트의 가등록 입금 건입니다. 가등록 입금 확인을 먼저 취소해 주세요.';
+  end if;
   v_required_state := case when p_payment_type = 'balance' then 'prereg_paid' else 'none' end;
   if v_payment.payment_state <> v_required_state then
     raise exception '현재 상태에서는 확인할 수 없는 송금 유형입니다.';
@@ -611,6 +601,12 @@ begin
   if v_payment.is_paid then
     raise exception '이미 송금 확인된 대상입니다.';
   end if;
+  if v_payment.payment_state = 'prereg_paid'
+     and not exists (
+       select 1 from public.events where id = v_payment.event_id and prereg_amount is not null
+     ) then
+    raise exception '가등록 설정이 꺼진 이벤트의 가등록 입금 건입니다. 가등록 입금 확인을 먼저 취소해 주세요.';
+  end if;
 
   select * into v_amount
   from public.get_event_payment_amount(
@@ -737,10 +733,246 @@ end;
 $$;
 
 -- -----------------------------------------------------------------------------
+-- 입금 시각 추정 표시: 알림에 입금 시각이 없으면 수집 시각(now)으로 대신하는데, 이 값은 입금일이 아니다.
+--   deposited_at_inferred 로 구분하고, 가등록 이벤트 후보가 있으면 자동 확인하지 않는다(period_unknown).
+--   아래 ingest_bank_deposit 는 20261022000000 의 본문과 같고 deposited_at_inferred 기록만 추가했다.
+-- -----------------------------------------------------------------------------
+alter table public.bank_deposits
+  add column deposited_at_inferred boolean not null default false;
+
+create or replace function public.ingest_bank_deposit(
+  p_campus_id uuid,
+  p_parse_kind text,
+  p_bank_code text default 'toss',
+  p_dedupe_key text default null,
+  p_raw_hash text default null,
+  p_deposited_at timestamptz default null,
+  p_depositor_name text default null,
+  p_amount integer default null,
+  p_raw_title text default null,
+  p_raw_text text default null,
+  p_raw_package text default null,
+  p_reason text default null
+)
+returns table (status text, deposit_id uuid)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_settings public.campus_deposit_settings;
+  v_now timestamptz := now();
+  v_deposited_at timestamptz := coalesce(p_deposited_at, v_now);
+  v_inferred boolean := p_deposited_at is null;
+  v_existing_id uuid;
+  v_near_dup_id uuid;
+  v_id uuid;
+  v_final_status text;
+begin
+  if p_parse_kind not in ('ping', 'ignored', 'unparsed', 'masked_deposit', 'deposit') then
+    raise exception '올바르지 않은 수집 상태입니다.';
+  end if;
+
+  select * into v_settings
+  from public.campus_deposit_settings
+  where campus_id = p_campus_id
+  for update;
+
+  if not found or not v_settings.enabled or char_length(btrim(v_settings.account_label)) = 0 then
+    return query select 'disabled'::text, null::uuid;
+    return;
+  end if;
+
+  if v_settings.rate_window_start is null
+     or v_settings.rate_window_start <= v_now - interval '1 minute' then
+    update public.campus_deposit_settings
+    set rate_window_start = v_now,
+        rate_window_count = 1,
+        last_received_at = v_now
+    where campus_id = p_campus_id;
+  elsif v_settings.rate_window_count >= 60 then
+    return query select 'rate_limited'::text, null::uuid;
+    return;
+  else
+    update public.campus_deposit_settings
+    set rate_window_count = v_settings.rate_window_count + 1,
+        last_received_at = v_now
+    where campus_id = p_campus_id;
+  end if;
+
+  perform private.purge_expired_raw_deposits(p_campus_id);
+
+  if p_parse_kind = 'ping' then
+    return query select 'pong'::text, null::uuid;
+    return;
+  end if;
+
+  if p_parse_kind = 'ignored' then
+    update public.campus_deposit_settings
+    set last_deposit_notification_at = v_now,
+        last_ignored_at = v_now,
+        last_ignored_reason = left(coalesce(nullif(btrim(p_reason), ''), 'ignored'), 50),
+        ignored_count = ignored_count + 1
+    where campus_id = p_campus_id;
+    return query select 'ignored'::text, null::uuid;
+    return;
+  end if;
+
+  if p_dedupe_key is null or p_raw_hash is null then
+    raise exception '중복 방지 키가 필요합니다.';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended('deposit_match:' || p_campus_id::text, 0));
+
+  select id into v_existing_id
+  from public.bank_deposits
+  where campus_id = p_campus_id and dedupe_key = p_dedupe_key
+  for update;
+  if found then
+    update public.bank_deposits
+    set duplicate_count = duplicate_count + 1,
+        last_duplicate_at = v_now
+    where id = v_existing_id;
+    return query select 'duplicate'::text, v_existing_id;
+    return;
+  end if;
+
+  update public.campus_deposit_settings
+  set last_deposit_notification_at = v_now
+  where campus_id = p_campus_id;
+
+  select id into v_near_dup_id
+  from public.bank_deposits
+  where campus_id = p_campus_id
+    and raw_hash = p_raw_hash
+    and abs(extract(epoch from deposited_at - v_deposited_at)) <= 60
+  order by received_at desc
+  limit 1;
+
+  if p_parse_kind = 'unparsed' then
+    insert into public.bank_deposits (
+      campus_id, dedupe_key, raw_hash, bank_code, status,
+      deposited_at, deposited_at_inferred, raw_title, raw_text, raw_package, raw_expires_at,
+      match_reason, duplicate_of_id
+    )
+    values (
+      p_campus_id, p_dedupe_key, p_raw_hash, p_bank_code, 'unparsed',
+      v_deposited_at,
+      v_inferred,
+      left(coalesce(p_raw_title, ''), 300),
+      left(coalesce(p_raw_text, ''), 1000),
+      left(coalesce(p_raw_package, ''), 100),
+      v_now + interval '14 days',
+      case
+        when v_near_dup_id is not null then 'possible_duplicate'
+        else left(coalesce(nullif(btrim(p_reason), ''), 'parse_failed'), 100)
+      end,
+      v_near_dup_id
+    )
+    returning id into v_id;
+
+    perform private.notify_deposit_push(v_id, true);
+    return query select 'unparsed'::text, v_id;
+    return;
+  end if;
+
+  if p_parse_kind = 'masked_deposit' then
+    if p_amount is null then
+      raise exception '금액이 필요합니다.';
+    end if;
+
+    insert into public.bank_deposits (
+      campus_id, dedupe_key, raw_hash, bank_code, status,
+      depositor_name, amount, deposited_at, deposited_at_inferred,
+      raw_title, raw_text, raw_package, raw_expires_at,
+      match_reason, duplicate_of_id
+    )
+    values (
+      p_campus_id, p_dedupe_key, p_raw_hash, p_bank_code,
+      case when v_near_dup_id is not null then 'ambiguous' else 'unmatched' end,
+      null,
+      p_amount,
+      v_deposited_at,
+      v_inferred,
+      left(coalesce(p_raw_title, ''), 300),
+      left(coalesce(p_raw_text, ''), 1000),
+      left(coalesce(p_raw_package, ''), 100),
+      v_now + interval '14 days',
+      case
+        when v_near_dup_id is not null then 'possible_duplicate'
+        else left(coalesce(nullif(btrim(p_reason), ''), 'masked_depositor'), 100)
+      end,
+      v_near_dup_id
+    )
+    returning id into v_id;
+
+    perform private.notify_deposit_push(v_id, true);
+    return query select
+      case when v_near_dup_id is not null then 'ambiguous'::text else 'unmatched'::text end,
+      v_id;
+    return;
+  end if;
+
+  if v_near_dup_id is not null then
+    insert into public.bank_deposits (
+      campus_id, dedupe_key, raw_hash, bank_code, status,
+      depositor_name, amount, deposited_at, deposited_at_inferred, match_reason, duplicate_of_id
+    )
+    values (
+      p_campus_id, p_dedupe_key, p_raw_hash, p_bank_code, 'ambiguous',
+      left(btrim(coalesce(p_depositor_name, '')), 100),
+      p_amount,
+      v_deposited_at,
+      v_inferred,
+      'possible_duplicate',
+      v_near_dup_id
+    )
+    returning id into v_id;
+
+    perform private.notify_deposit_push(v_id, true);
+    return query select 'ambiguous'::text, v_id;
+    return;
+  end if;
+
+  insert into public.bank_deposits (
+    campus_id, dedupe_key, raw_hash, bank_code, status,
+    depositor_name, amount, deposited_at, deposited_at_inferred
+  )
+  values (
+    p_campus_id, p_dedupe_key, p_raw_hash, p_bank_code, 'unmatched',
+    left(btrim(coalesce(p_depositor_name, '')), 100),
+    p_amount,
+    v_deposited_at,
+    v_inferred
+  )
+  returning id into v_id;
+
+  begin
+    v_final_status := private.match_and_confirm_deposit(v_id);
+  exception when others then
+    raise warning '입금 자동 매칭 오류(%): %', v_id, sqlerrm;
+    update public.bank_deposits
+    set status = 'unmatched',
+        match_reason = 'match_error',
+        candidate_snapshot = null,
+        matched_at = null,
+        matched_by = null
+    where id = v_id;
+    v_final_status := 'unmatched';
+  end;
+
+  perform private.notify_deposit_push(v_id, true);
+  return query select v_final_status, v_id;
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
 -- 자동 매칭 (20261022 의 match_and_confirm_deposit 를 가등록 규칙으로 확장)
 --   * 이벤트 후보의 지불 유형/기간 판정은 event_auto_match_type (= get_event_payment_amount) 이 한다.
 --   * 기간은 이벤트별로 입금 시각(deposited_at)과 수신 시각(received_at) 각각의 Asia/Seoul 날짜로 판정하고,
 --     두 판정이 다르면(가등록 마감일 경계) 자동 확인하지 않고 period_boundary 로 수동 처리한다.
+--   * 입금 시각이 추정값(deposited_at_inferred)이면 가등록 이벤트 후보는 가등록 기간/완등록 기간 어느 쪽으로도
+--     볼 수 있으므로 같은 방식으로 막고 period_unknown 으로 수동 처리한다. 가등록 없는 이벤트와 교재는 기존과 같다.
 --   * 후보가 2건 이상이면 종류(교재/이벤트/가등록 이벤트)와 상관없이 모호함으로 처리한다.
 -- 잠금 순서: 캠퍼스 매칭 advisory lock -> textbook_orders(id순) -> event_payments(id순) -> deposit 행.
 -- -----------------------------------------------------------------------------
@@ -855,8 +1087,18 @@ begin
     join public.profiles p on p.id = ep.user_id
     cross join lateral (
       select
-        private.event_auto_match_type(e.id, ep.id, v_dep_date, v_deposit.amount) as by_deposited,
-        private.event_auto_match_type(e.id, ep.id, v_recv_date, v_deposit.amount) as by_received
+        private.event_auto_match_type(
+          e.id, ep.id,
+          case when v_deposit.deposited_at_inferred and e.prereg_amount is not null
+               then e.prereg_end_date else v_dep_date end,
+          v_deposit.amount
+        ) as by_deposited,
+        private.event_auto_match_type(
+          e.id, ep.id,
+          case when v_deposit.deposited_at_inferred and e.prereg_amount is not null
+               then e.prereg_end_date + 1 else v_recv_date end,
+          v_deposit.amount
+        ) as by_received
     ) t
     where e.campus_id = v_deposit.campus_id
       and not ep.is_paid
@@ -953,7 +1195,7 @@ begin
   if v_boundary then
     update public.bank_deposits
     set status = 'unmatched',
-        match_reason = 'period_boundary',
+        match_reason = case when v_deposit.deposited_at_inferred then 'period_unknown' else 'period_boundary' end,
         candidate_snapshot = null,
         matched_at = null,
         matched_by = null
@@ -1071,8 +1313,8 @@ $$;
 
 -- -----------------------------------------------------------------------------
 -- 요약 뷰: 기존 컬럼은 그대로 두고 끝에만 컬럼을 추가한다.
---   가등록이 없는 이벤트의 collected_amount / expected_amount 는 기존 계산과 같다.
---   가등록 이벤트는 기록된 납부액(가등록 입금 + 완납 총액)과 할인 적용 후 기대액으로 계산한다.
+--   가등록이 없는 이벤트(가등록 입금 기록도 없음)의 collected_amount / expected_amount 는 기존 계산과 같다.
+--   가등록 이벤트(또는 가등록 입금이 기록된 행)는 기록된 납부액(가등록 입금 + 완납 총액)과 할인 적용 후 기대액으로 계산한다.
 --   prereg_count: 가등록 입금자(잔금 여부 무관) / prereg_collected: 가등록 입금 합계
 --   balance_paid_count: 가등록 후 완납한 회원(잔금 또는 합산) / full_paid_count: 가등록 없이 완납한 회원
 --   collected_amount_v2: 모든 이벤트에 대해 기록된 납부액 기준 수금액
@@ -1086,11 +1328,12 @@ select
   (count(p.id) filter (where p.is_paid))::int as paid_count,
   coalesce(sum(
     case
-      when e.prereg_amount is null then coalesce(p.amount_override, e.amount)
-      else coalesce(p.paid_amount, coalesce(p.amount_override, e.amount))
+      when e.prereg_amount is not null or p.prereg_paid_at is not null
+        then coalesce(p.paid_amount, coalesce(p.amount_override, e.amount))
+      else coalesce(p.amount_override, e.amount)
     end
   ) filter (where p.is_paid), 0)::bigint
-  + coalesce(sum(p.prereg_paid_amount) filter (where not p.is_paid and e.prereg_amount is not null), 0)::bigint
+  + coalesce(sum(p.prereg_paid_amount) filter (where not p.is_paid), 0)::bigint
     as collected_amount,
   coalesce(sum(
     case
@@ -1112,7 +1355,6 @@ group by e.id;
 
 -- 새 private 함수는 API 롤이 직접 실행하지 못하게 한다.
 revoke execute on function
-  private.guard_event_prereg_off(),
   private.event_auto_match_type(uuid, uuid, date, integer),
   private.apply_event_payment(uuid, text, uuid, integer)
 from public, anon, authenticated;

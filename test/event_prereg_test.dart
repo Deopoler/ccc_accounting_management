@@ -49,7 +49,9 @@ void main() {
             'amount_override': c['override'],
             'payment_state': state,
             'prereg_paid_at': slot ? '2026-10-01T01:00:00Z' : null,
-            'prereg_paid_amount': slot ? spec['preregAmount'] : null,
+            'prereg_paid_amount': slot
+                ? (c['preregPaidAmount'] ?? spec['preregAmount'])
+                : null,
           }),
         );
         final date = c['date'] == null
@@ -220,6 +222,24 @@ void main() {
       expect(summary.collectedAmount, 90000);
       expect(summary.expectedAmount, 100000);
       expect(summary.outstandingAmount, 10000);
+    });
+
+    test('가등록 설정이 꺼진 뒤에도 남은 가등록 입금은 수금액에 합산된다', () {
+      final off = Event.fromJson({
+        ..._eventJson(spec),
+        'prereg_amount': null,
+        'prereg_discount': null,
+        'prereg_end_date': null,
+      });
+      final summary = EventSummary.fromPayments([
+        EventPayment.fromJson(_paymentJson(preregSlot)),
+        EventPayment.fromJson(
+          _paymentJson({...preregSlot, 'is_paid': true, 'paid_amount': 90000}),
+        ),
+      ], off);
+      expect(summary.collectedAmount, 30000 + 90000);
+      expect(summary.expectedAmount, 200000);
+      expect(summary.paidCount, 1);
     });
 
     test('가등록이 없는 이벤트는 기존 계산(개인 금액 반영)', () {
