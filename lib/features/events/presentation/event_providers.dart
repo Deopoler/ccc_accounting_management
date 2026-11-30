@@ -94,19 +94,8 @@ class EventPaymentsNotifier extends AsyncNotifier<List<EventPayment>> {
     await ref.read(eventRepositoryProvider).setPaid(paymentId, isPaid: isPaid);
     if (!ref.mounted) return;
     ref.invalidate(unpaidLinkTargetsProvider);
-    final current = state.value;
-    if (current == null) return;
-    state = AsyncData([
-      for (final p in current)
-        p.id == paymentId
-            ? p.copyWith(
-                isPaid: isPaid,
-                paymentState: isPaid
-                    ? EventPaymentState.fullPaid
-                    : EventPaymentState.none,
-              )
-            : p,
-    ]);
+    // 가등록 칸이 남는지는 서버가 정한다. 화면에서 추측하지 않고 다시 받는다.
+    ref.invalidateSelf();
   }
 
   Future<void> setAmountOverride(String paymentId, int? amount) async {
