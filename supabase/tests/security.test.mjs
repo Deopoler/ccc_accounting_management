@@ -80,6 +80,8 @@ describe('스키마 회귀 검사', () => {
       'public.admin_move_textbook_order',
       'public.admin_rematch_deposit',
       'public.admin_rotate_deposit_token',
+      'public.admin_set_event_payment_override',
+      'public.admin_set_event_payment_paid',
       'public.admin_set_order_round_deadline',
       'public.admin_set_textbook_received',
       'public.admin_shift_textbook_orders',
@@ -88,6 +90,7 @@ describe('스키마 회귀 검사', () => {
       'public.admin_update_order_status',
       'public.cancel_textbook_order',
       'public.confirm_textbook_received',
+      'public.get_event_payment_amount',
       'public.get_order_round',
       'public.list_campuses',
       'public.place_textbook_order',
@@ -160,8 +163,7 @@ describe('회원의 우회 시도', () => {
   test('다른 회원의 송금 여부를 볼 수도, 바꿀 수도 없다', async () => {
     const { rows } = await asUser(db, alice, 'select * from public.event_payments where user_id = $1', [bob]);
     assert.equal(rows.length, 0);
-    const r = await asUser(db, alice, 'update public.event_payments set is_paid = true where user_id = $1', [bob]);
-    assert.equal(r.affectedRows, 0);
+    await assertDenied(asUser(db, alice, 'update public.event_payments set is_paid = true where user_id = $1', [bob]));
   });
 
   test('요약 뷰로 다른 회원의 송금 상태를 추론할 수 없다', async () => {

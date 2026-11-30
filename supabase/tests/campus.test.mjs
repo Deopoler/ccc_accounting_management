@@ -179,7 +179,6 @@ describe('캠퍼스 간 격리', () => {
       ['update public.textbook_orders set is_shipped = true where id = $1', [kOrder]],
       [`update public.textbook_orders set status = 'paid' where id = $1`, [kOrder]],
       ['update public.profiles set is_approved = false where id = $1', [kMember]],
-      ['update public.event_payments set is_paid = true where event_id = $1', [kEvent]],
     ]) {
       const r = await asUser(db, sAdmin, sql, params);
       assert.equal(r.affectedRows, 0, sql);

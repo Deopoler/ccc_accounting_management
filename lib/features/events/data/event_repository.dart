@@ -5,7 +5,9 @@ import '../domain/event.dart';
 
 const _paymentColumns =
     'id, event_id, user_id, is_paid, paid_at, confirmed_by, confirmed_deposit_id, '
-    'amount_override, member:profiles!event_payments_user_id_fkey(student_id, name)';
+    'amount_override, payment_state, prereg_deposit_id, prereg_paid_at, '
+    'prereg_confirmed_by, prereg_paid_amount, paid_amount, '
+    'member:profiles!event_payments_user_id_fkey(student_id, name)';
 
 class EventRepository {
   EventRepository(this._client);
@@ -91,17 +93,25 @@ class EventRepository {
 
   /// 송금 여부 변경. 확인 시각/확인자는 DB 트리거가 기록한다.
   Future<void> setPaid(String paymentId, {required bool isPaid}) => _client
-      .from('event_payments')
-      .update({'is_paid': isPaid})
-      .eq('id', paymentId)
-      .expectAffected();
+      .rpc('admin_set_event_payment_paid', params: {
+        'p_payment_id': paymentId,
+        'p_expected_state': isPaid ? 'none' : 'full_paid',
+        'p_payment_type': isPaid ? 'full' : 'full',
+      })
+      .then((_) {});
 
   /// 이 회원에게만 적용할 금액. null 이면 이벤트 기본 금액으로 되돌린다.
-  Future<void> setAmountOverride(String paymentId, int? amount) => _client
-      .from('event_payments')
-      .update({'amount_override': amount})
-      .eq('id', paymentId)
-      .expectAffected();
+  Future<void> setAmountOverride(
+    String paymentId,
+    int? oldAmount,
+    int? amount,
+  ) => _client
+      .rpc('admin_set_event_payment_override', params: {
+        'p_payment_id': paymentId,
+        'p_old_amount': oldAmount,
+        'p_amount': amount,
+      })
+      .then((_) {});
 
   Future<void> addTargets(String eventId, Iterable<String> userIds) => _client
       .from('event_payments')

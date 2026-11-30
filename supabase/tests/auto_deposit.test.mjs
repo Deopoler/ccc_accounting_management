@@ -929,7 +929,6 @@ describe('취소, 부분 미납, 삭제 보존, 수동 연결, 만료 원문 숨
     assert.equal(d2.status, 'auto_matched');
 
     await asUser(db, admin, 'select public.admin_undo_deposit($1)', [d2.deposit_id]);
-    await asUser(db, admin, 'update public.event_payments set is_paid = false where id = $1', [epId]);
     const { rows: [epAfter] } = await db.query('select is_paid, confirmed_deposit_id from public.event_payments where id = $1', [epId]);
     assert.equal(epAfter.is_paid, false);
     assert.equal(epAfter.confirmed_deposit_id, null);

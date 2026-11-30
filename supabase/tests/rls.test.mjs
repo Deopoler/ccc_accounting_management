@@ -260,19 +260,22 @@ describe('이벤트 송금', () => {
   });
 
   test('회원은 본인 송금 여부를 바꿀 수 없다', async () => {
-    const r = await asUser(db, alice, 'update public.event_payments set is_paid = true where user_id = $1', [alice]);
-    assert.equal(r.affectedRows, 0);
+    await assertDenied(asUser(db, alice, 'update public.event_payments set is_paid = true where user_id = $1', [alice]));
     await assertDenied(asUser(db, alice, `insert into public.event_payments (event_id, user_id) values ($1, $2)`, [eventId, alice]));
   });
 
   test('관리자 송금 확인 시 확인자/시각이 서버에서 기록된다', async () => {
-    await asUser(db, admin, 'update public.event_payments set is_paid = true where event_id = $1 and user_id = $2', [eventId, alice]);
+    const { rows: [alicePayment] } = await db.query(
+      'select id from public.event_payments where event_id = $1 and user_id = $2',
+      [eventId, alice],
+    );
+    await asUser(db, admin, `select public.admin_set_event_payment_paid($1, 'none', 'full')`, [alicePayment.id]);
     let { rows } = await db.query('select * from public.event_payments where event_id = $1 and user_id = $2', [eventId, alice]);
     assert.equal(rows[0].is_paid, true);
     assert.equal(rows[0].confirmed_by, admin);
     assert.ok(rows[0].paid_at instanceof Date);
 
-    await asUser(db, admin, 'update public.event_payments set is_paid = false where event_id = $1 and user_id = $2', [eventId, alice]);
+    await asUser(db, admin, `select public.admin_set_event_payment_paid($1, 'full_paid', 'full')`, [alicePayment.id]);
     ({ rows } = await db.query('select * from public.event_payments where event_id = $1 and user_id = $2', [eventId, alice]));
     assert.equal(rows[0].confirmed_by, null);
     assert.equal(rows[0].paid_at, null);
@@ -284,7 +287,11 @@ describe('이벤트 송금', () => {
   });
 
   test('송금 요약 뷰는 조회자의 RLS 를 따른다', async () => {
-    await asUser(db, admin, 'update public.event_payments set is_paid = true where event_id = $1 and user_id = $2', [eventId, bob]);
+    const { rows: [bobPayment] } = await db.query(
+      'select id from public.event_payments where event_id = $1 and user_id = $2',
+      [eventId, bob],
+    );
+    await asUser(db, admin, `select public.admin_set_event_payment_paid($1, 'none', 'full')`, [bobPayment.id]);
     const { rows: adminView } = await asUser(db, admin, 'select * from public.event_payment_summaries where event_id = $1', [eventId]);
     assert.equal(adminView[0].target_count, 2);
     assert.equal(adminView[0].paid_count, 1);
@@ -328,10 +335,22 @@ describe('이벤트 개인별 금액', () => {
   });
 
   test('관리자는 일부 회원의 금액을 바꿀 수 있고, 요약은 개인 금액 기준이다', async () => {
-    const r = await asUser(db, admin,
-      'update public.event_payments set amount_override = 10000 where event_id = $1 and user_id = $2', [ev, alice]);
-    assert.equal(r.affectedRows, 1);
-    await asUser(db, admin, 'update public.event_payments set is_paid = true where event_id = $1', [ev]);
+    const { rows: [alicePayment] } = await db.query(
+      'select id from public.event_payments where event_id = $1 and user_id = $2',
+      [ev, alice],
+    );
+    await asUser(db, admin,
+      'select public.admin_set_event_payment_override($1, null, 10000)',
+      [alicePayment.id]);
+    const { rows: payments } = await db.query(
+      'select id from public.event_payments where event_id = $1',
+      [ev],
+    );
+    for (const payment of payments) {
+      await asUser(db, admin,
+        `select public.admin_set_event_payment_paid($1, 'none', 'full')`,
+        [payment.id]);
+    }
 
     const { rows } = await asUser(db, admin, 'select * from public.event_payment_summaries where event_id = $1', [ev]);
     assert.equal(Number(rows[0].expected_amount), 40000);
@@ -341,18 +360,26 @@ describe('이벤트 개인별 금액', () => {
   test('회원은 본인 금액을 볼 수 있지만 바꿀 수 없다', async () => {
     const { rows } = await asUser(db, alice, 'select amount_override from public.event_payments where event_id = $1', [ev]);
     assert.equal(rows[0].amount_override, 10000);
-    const r = await asUser(db, alice,
-      'update public.event_payments set amount_override = 0 where event_id = $1 and user_id = $2', [ev, alice]);
-    assert.equal(r.affectedRows, 0);
+    await assertDenied(asUser(db, alice,
+      'update public.event_payments set amount_override = 0 where event_id = $1 and user_id = $2', [ev, alice]));
   });
 
   test('음수 금액은 거부된다', async () => {
     await assert.rejects(asUser(db, admin,
-      'update public.event_payments set amount_override = -1 where event_id = $1', [ev]));
+      'select public.admin_set_event_payment_override($1, null, -1)',
+      [(await db.query('select id from public.event_payments where event_id = $1 limit 1', [ev])).rows[0].id]));
   });
 
   test('기본 금액으로 되돌리면(null) 이벤트 금액이 적용된다', async () => {
-    await asUser(db, admin, 'update public.event_payments set amount_override = null where event_id = $1', [ev]);
+    const { rows: payments } = await db.query(
+      'select id, amount_override from public.event_payments where event_id = $1',
+      [ev],
+    );
+    for (const payment of payments) {
+      await asUser(db, admin,
+        'select public.admin_set_event_payment_override($1, $2, null)',
+        [payment.id, payment.amount_override]);
+    }
     const { rows } = await asUser(db, admin, 'select expected_amount from public.event_payment_summaries where event_id = $1', [ev]);
     assert.equal(Number(rows[0].expected_amount), 60000);
   });
@@ -727,13 +754,16 @@ describe('회원 비활성화 (소프트 삭제)', () => {
     await asUser(db, admin, 'select public.admin_set_textbook_received($1, true)', [targetOrderId]);
 
     // 관리자는 비활성 회원의 기존 이벤트 송금 내역을 조회하고 송금 여부/금액을 바꿀 수 있다.
-    const rEv = await asUser(
-      db,
-      admin,
-      'update public.event_payments set is_paid = true, amount_override = 15000 where event_id = $1 and user_id = $2',
+    const { rows: [targetPayment] } = await db.query(
+      'select id, amount_override from public.event_payments where event_id = $1 and user_id = $2',
       [pastEventId, target],
     );
-    assert.equal(rEv.affectedRows, 1);
+    await asUser(db, admin,
+      'select public.admin_set_event_payment_override($1, $2, 15000)',
+      [targetPayment.id, targetPayment.amount_override]);
+    await asUser(db, admin,
+      `select public.admin_set_event_payment_paid($1, 'none', 'full')`,
+      [targetPayment.id]);
     const { rows: sum } = await asUser(
       db,
       admin,

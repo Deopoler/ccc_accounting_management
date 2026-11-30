@@ -11,6 +11,9 @@ class Event {
     required this.createdAt,
     this.depositName = '',
     this.autoEnrollNewMembers = false,
+    this.preregAmount,
+    this.preregDiscount,
+    this.preregEndDate,
   });
 
   factory Event.fromJson(Map<String, dynamic> json) => Event(
@@ -26,6 +29,12 @@ class Event {
     createdAt: DateTime.parse(json['created_at'] as String),
     depositName: json['deposit_name'] as String? ?? '',
     autoEnrollNewMembers: json['auto_enroll_new_members'] as bool? ?? false,
+    preregAmount: json['prereg_amount'] as int?,
+    preregDiscount: json['prereg_discount'] as int?,
+    preregEndDate: switch (json['prereg_end_date']) {
+      final String d => parseDateOnly(d),
+      _ => null,
+    },
   );
 
   final String id;
@@ -41,6 +50,13 @@ class Event {
 
   /// 켜 두면 가입이 승인된 같은 캠퍼스 회원이 마감 전까지 송금 대상에 자동 추가된다.
   final bool autoEnrollNewMembers;
+  final int? preregAmount;
+  final int? preregDiscount;
+  final DateTime? preregEndDate;
+
+  bool get hasPrereg => preregAmount != null &&
+      preregDiscount != null &&
+      preregEndDate != null;
 
   /// 회원에게 안내할 입금자명.
   String depositNameFor({required String name, required String studentId}) =>
@@ -103,6 +119,9 @@ class EventInput {
     required this.description,
     this.depositName = '',
     this.autoEnrollNewMembers = false,
+    this.preregAmount,
+    this.preregDiscount,
+    this.preregEndDate,
   });
 
   final String title;
@@ -111,6 +130,9 @@ class EventInput {
   final String description;
   final String depositName;
   final bool autoEnrollNewMembers;
+  final int? preregAmount;
+  final int? preregDiscount;
+  final DateTime? preregEndDate;
 
   Map<String, dynamic> toJson() => {
     'title': title,
@@ -119,6 +141,10 @@ class EventInput {
     'description': description,
     'deposit_name': depositName.trim(),
     'auto_enroll_new_members': autoEnrollNewMembers,
+    'prereg_amount': preregAmount,
+    'prereg_discount': preregDiscount,
+    'prereg_end_date':
+        preregEndDate == null ? null : toDateOnly(preregEndDate!),
   };
 }
 
@@ -127,6 +153,33 @@ class EventMember {
 
   final String studentId;
   final String name;
+}
+
+enum EventPaymentState {
+  none,
+  preregPaid,
+  fullPaid;
+
+  static EventPaymentState? parse(Object? value) => switch (value) {
+        'none' => EventPaymentState.none,
+        'prereg_paid' => EventPaymentState.preregPaid,
+        'full_paid' => EventPaymentState.fullPaid,
+        _ => null,
+      };
+}
+
+class EventAmountResult {
+  const EventAmountResult({
+    required this.period,
+    required this.payableType,
+    required this.expectedAmount,
+    required this.remaining,
+  });
+
+  final String period;
+  final String payableType;
+  final int expectedAmount;
+  final int remaining;
 }
 
 class EventPayment {
@@ -139,6 +192,11 @@ class EventPayment {
     this.confirmedBy,
     this.confirmedDepositId,
     this.amountOverride,
+    this.paymentState,
+    this.preregPaidAt,
+    this.preregPaidAmount,
+    this.paidAmount,
+    this.preregDepositId,
     this.member,
   });
 
@@ -156,6 +214,14 @@ class EventPayment {
       confirmedBy: json['confirmed_by'] as String?,
       confirmedDepositId: json['confirmed_deposit_id'] as String?,
       amountOverride: json['amount_override'] as int?,
+      paymentState: EventPaymentState.parse(json['payment_state']),
+      preregPaidAt: switch (json['prereg_paid_at']) {
+        final String t => DateTime.parse(t),
+        _ => null,
+      },
+      preregPaidAmount: json['prereg_paid_amount'] as int?,
+      paidAmount: json['paid_amount'] as int?,
+      preregDepositId: json['prereg_deposit_id'] as String?,
       member: profile == null
           ? null
           : EventMember(
@@ -175,6 +241,11 @@ class EventPayment {
 
   /// 이 회원에게만 적용되는 금액. null 이면 이벤트 기본 금액.
   final int? amountOverride;
+  final EventPaymentState? paymentState;
+  final DateTime? preregPaidAt;
+  final int? preregPaidAmount;
+  final int? paidAmount;
+  final String? preregDepositId;
   final EventMember? member;
 
   bool get hasCustomAmount => amountOverride != null;
@@ -186,7 +257,78 @@ class EventPayment {
   /// 실제로 내야 하는 금액.
   int amountFor(Event event) => amountOverride ?? event.amount;
 
-  EventPayment copyWith({bool? isPaid, int? Function()? amountOverride}) {
+  EventAmountResult amountAt(Event event, DateTime depositDate) {
+    if (!event.hasPrereg) {
+      final full = amountFor(event);
+      return EventAmountResult(
+        period: 'full',
+        payableType: 'full',
+        expectedAmount: full,
+        remaining: isPaid ? 0 : full,
+      );
+    }
+
+    final full = amountFor(event);
+    final discounted = full - event.preregDiscount!;
+    final balance = discounted - event.preregAmount!;
+    if (full <= 0 || discounted <= 0 || balance <= 0) {
+      return const EventAmountResult(
+        period: 'none',
+        payableType: 'full',
+        expectedAmount: 0,
+        remaining: 0,
+      );
+    }
+
+    final period = !depositDate.isBefore(event.preregEndDate!) &&
+            !depositDate.isAfter(event.preregEndDate!)
+        ? 'prereg'
+        : depositDate.isBefore(event.preregEndDate!)
+            ? 'prereg'
+            : 'full';
+    final state = paymentState ??
+        (isPaid
+            ? EventPaymentState.fullPaid
+            : preregPaidAt != null
+                ? EventPaymentState.preregPaid
+                : EventPaymentState.none);
+    if (state == EventPaymentState.fullPaid) {
+      return EventAmountResult(
+        period: period,
+        payableType: 'full',
+        expectedAmount: full,
+        remaining: 0,
+      );
+    }
+    if (state == EventPaymentState.preregPaid) {
+      return EventAmountResult(
+        period: period,
+        payableType: 'balance',
+        expectedAmount: balance,
+        remaining: balance,
+      );
+    }
+    if (period == 'prereg') {
+      return EventAmountResult(
+        period: period,
+        payableType: 'prereg',
+        expectedAmount: event.preregAmount!,
+        remaining: event.preregAmount!,
+      );
+    }
+    return EventAmountResult(
+      period: period,
+      payableType: 'full',
+      expectedAmount: full,
+      remaining: full,
+    );
+  }
+
+  EventPayment copyWith({
+    bool? isPaid,
+    int? Function()? amountOverride,
+    EventPaymentState? paymentState,
+  }) {
     final paid = isPaid ?? this.isPaid;
     return EventPayment(
       id: id,
@@ -199,6 +341,11 @@ class EventPayment {
       amountOverride: amountOverride == null
           ? this.amountOverride
           : amountOverride(),
+      paymentState: paymentState ?? this.paymentState,
+      preregPaidAt: preregPaidAt,
+      preregPaidAmount: preregPaidAmount,
+      paidAmount: paidAmount,
+      preregDepositId: preregDepositId,
       member: member,
     );
   }

@@ -105,7 +105,11 @@ class EventPaymentsNotifier extends AsyncNotifier<List<EventPayment>> {
   Future<void> setAmountOverride(String paymentId, int? amount) async {
     await ref
         .read(eventRepositoryProvider)
-        .setAmountOverride(paymentId, amount);
+        .setAmountOverride(
+          paymentId,
+          state.value?.where((p) => p.id == paymentId).firstOrNull?.amountOverride,
+          amount,
+        );
     if (!ref.mounted) return;
     ref.invalidate(unpaidLinkTargetsProvider);
     final current = state.value;
