@@ -386,4 +386,105 @@ void main() {
       );
     });
   });
+
+  group('전환 저장소 호출', () {
+    late HttpServer server;
+    late SupabaseClient client;
+    late EventRepository repo;
+    final requests = <({String path, Map<String, dynamic> body})>[];
+    var status = 200;
+    var responseBody = 'null';
+
+    setUp(() async {
+      requests.clear();
+      status = 200;
+      responseBody = 'null';
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        final body = await utf8.decoder.bind(req).join();
+        requests.add((
+          path: req.uri.path,
+          body: body.isEmpty
+              ? <String, dynamic>{}
+              : jsonDecode(body) as Map<String, dynamic>,
+        ));
+        req.response
+          ..statusCode = status
+          ..headers.contentType = ContentType.json
+          ..write(responseBody);
+        await req.response.close();
+      });
+      client = SupabaseClient(
+        'http://127.0.0.1:${server.port}',
+        'anon-key',
+        authOptions: const AuthClientOptions(autoRefreshToken: false),
+      );
+      repo = EventRepository(client);
+    });
+
+    tearDown(() async {
+      await client.dispose();
+      await server.close(force: true);
+    });
+
+    EventInput input(EventConvertPaidAs? paidAs) => EventInput(
+      title: '수련회',
+      amount: 150000,
+      dueDate: DateTime(2026, 10, 31),
+      description: '설명',
+      depositName: ' {이름} ',
+      autoEnrollNewMembers: true,
+      preregAmount: 30000,
+      preregDiscount: 10000,
+      preregEndDate: DateTime(2026, 10, 2),
+      convertPaidAs: paidAs,
+    );
+
+    test('이벤트 id 와 모든 수정 값과 이미 낸 금액 처리 방식을 한 번의 RPC 로 보낸다', () async {
+      await repo.convertEventToPrereg('e1', input(EventConvertPaidAs.prereg));
+      expect(requests, hasLength(1));
+      expect(requests.single.path, '/rest/v1/rpc/admin_convert_event_to_prereg');
+      expect(requests.single.body, {
+        'p_event_id': 'e1',
+        'p_title': '수련회',
+        'p_amount': 150000,
+        'p_due_date': '2026-10-31',
+        'p_description': '설명',
+        'p_deposit_name': '{이름}',
+        'p_auto_enroll_new_members': true,
+        'p_prereg_amount': 30000,
+        'p_prereg_discount': 10000,
+        'p_prereg_end_date': '2026-10-02',
+        'p_paid_as': 'prereg',
+      });
+      await repo.convertEventToPrereg('e1', input(EventConvertPaidAs.full));
+      expect(requests.last.body['p_paid_as'], 'full');
+    });
+
+    test('이미 가등록 이벤트이면(P0009) 새로고침 안내 메시지로 바뀐다', () async {
+      status = 400;
+      responseBody = jsonEncode({
+        'code': 'P0009',
+        'message': '이미 가등록 이벤트입니다. 새로고침 후 다시 시도해 주세요.',
+      });
+      await expectLater(
+        repo.convertEventToPrereg('e1', input(EventConvertPaidAs.full)),
+        throwsA(
+          isA<AppException>().having(
+            (e) => e.message,
+            'message',
+            contains('새로고침 후 다시 시도'),
+          ),
+        ),
+      );
+    });
+
+    test('이미 낸 금액 처리 방식이 없으면 보내지 않는다', () {
+      expect(
+        () => repo.convertEventToPrereg('e1', input(null)),
+        throwsArgumentError,
+      );
+      expect(requests, isEmpty);
+    });
+  });
 }

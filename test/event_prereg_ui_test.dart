@@ -186,12 +186,11 @@ void main() {
       expect(d.text, contains('+10,000원'));
 
       final preregChanged = _event(prereg: 40000);
-      final p = differenceOf(
-        preregChanged,
-        _payment('1', EventPaymentState.preregPaid),
-      )!;
-      expect(p.recorded, 30000);
-      expect(p.expected, 40000);
+      // 가등록 입금 상태는 완등록금이 기록액 기준이라 설정과 달라도 차액을 보여주지 않는다.
+      expect(
+        differenceOf(preregChanged, _payment('1', EventPaymentState.preregPaid)),
+        isNull,
+      );
     });
 
     test('옛 행(기록 금액 없음)은 차이를 만들지 않는다', () {
@@ -290,7 +289,12 @@ void main() {
           prereg: spec['preregAmount'] as int,
           discount: spec['preregDiscount'] as int,
         );
-        final p = _payment('1', state, override: c['override'] as int?);
+        final p = _payment(
+          '1',
+          state,
+          override: c['override'] as int?,
+          preregPaid: c['preregPaidAmount'] as int?,
+        );
         final now = payNowFor(e, p, parseDateOnly(c['date'] as String));
         final expected = (c['expect'] as Map<String, dynamic>)['expectedAmount'] as int;
         if (expected <= 0) {
@@ -543,6 +547,109 @@ void main() {
       expect(saved!.preregAmount, isNull);
       expect(saved!.preregDiscount, isNull);
       expect(saved!.preregEndDate, isNull);
+    });
+
+    // 가등록 없는 이벤트를 수정하는 폼을 열고 [saved] 에 저장 결과를 담는다.
+    Future<void> openPlain(
+      WidgetTester tester,
+      void Function(EventInput?) onSaved, {
+      Event? initial,
+    }) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 2;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () async => onSaved(
+                  await showEventFormDialog(
+                    context,
+                    initial: initial ?? _event(prereg: null, discount: null),
+                  ),
+                ),
+                child: const Text('열기'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('열기'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('이미 낸 금액 선택은 가등록 없던 이벤트에 가등록을 켜는 동안에만 나온다', (tester) async {
+      await openPlain(tester, (_) {});
+      expect(find.text('이미 낸 금액'), findsNothing);
+      await tester.tap(find.text('가등록 받기'));
+      await tester.pumpAndSettle();
+      expect(find.text('이미 낸 금액'), findsOneWidget);
+      expect(find.text('완등록으로'), findsOneWidget);
+      expect(find.text('가등록으로'), findsOneWidget);
+      await tester.tap(find.text('가등록 받기'));
+      await tester.pumpAndSettle();
+      expect(find.text('이미 낸 금액'), findsNothing);
+    });
+
+    testWidgets('새 이벤트와 이미 가등록인 이벤트에서는 선택이 없다', (tester) async {
+      await open(tester);
+      await tester.tap(find.text('가등록 받기'));
+      await tester.pumpAndSettle();
+      expect(find.text('이미 낸 금액'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await openPlain(tester, (_) {}, initial: _event());
+      expect(find.text('이미 낸 금액'), findsNothing);
+    });
+
+    testWidgets('전환 저장: 기본은 완등록으로, 가등록으로를 고르면 그 값이 전달된다', (tester) async {
+      EventInput? saved;
+      await openPlain(tester, (v) => saved = v);
+      await tester.tap(find.text('가등록 받기'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextFormField, '가등록금'), '30000');
+      await tester.enterText(find.widgetWithText(TextFormField, '가등록 할인액'), '10000');
+      await tester.tap(find.widgetWithText(TextButton, '선택').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('2'));
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('가등록으로'));
+      await tester.tap(find.text('가등록으로'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('저장'));
+      await tester.pumpAndSettle();
+      expect(saved, isNotNull);
+      expect(saved!.convertPaidAs, EventConvertPaidAs.prereg);
+      expect(saved!.preregAmount, 30000);
+    });
+
+    testWidgets('전환 저장: 고르지 않으면 완등록으로, 가등록을 켜지 않으면 일반 수정이다', (tester) async {
+      EventInput? saved;
+      await openPlain(tester, (v) => saved = v);
+      await tester.tap(find.text('저장'));
+      await tester.pumpAndSettle();
+      expect(saved, isNotNull);
+      expect(saved!.convertPaidAs, isNull);
+
+      await tester.pumpWidget(const SizedBox());
+      saved = null;
+      await openPlain(tester, (v) => saved = v);
+      await tester.tap(find.text('가등록 받기'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextFormField, '가등록금'), '30000');
+      await tester.enterText(find.widgetWithText(TextFormField, '가등록 할인액'), '10000');
+      await tester.tap(find.widgetWithText(TextButton, '선택').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('2'));
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('저장'));
+      await tester.pumpAndSettle();
+      expect(saved!.convertPaidAs, EventConvertPaidAs.full);
     });
   });
 

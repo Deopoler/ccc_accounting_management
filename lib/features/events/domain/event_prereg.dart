@@ -185,16 +185,8 @@ PaymentDifference? differenceOf(Event event, EventPayment payment) {
     case EventPaymentState.none:
       return null;
     case EventPaymentState.preregPaid:
-      final recorded = payment.preregPaidAmount;
-      final expected = event.preregAmount;
-      if (recorded == null || expected == null || recorded == expected) {
-        return null;
-      }
-      return PaymentDifference(
-        label: '가등록 입금',
-        recorded: recorded,
-        expected: expected,
-      );
+      // 남은 완등록금이 기록된 가등록 입금액 기준이라 설정과 달라도 차액으로 보여줄 것이 없다.
+      return null;
     case EventPaymentState.fullPaid:
       final recorded = payment.paidAmount;
       if (recorded == null) return null;
@@ -245,6 +237,7 @@ class EventPayActionSpec {
 }
 
 const _lowAmountReason = '개인 금액이 낮아 확인할 수 없습니다.';
+const _noBalanceReason = '남은 완등록금이 없습니다.';
 
 /// 가등록 용어를 쓰는 행의 상태별 동작. 유효하지 않은 동작은 아예 넣지 않고,
 /// 설정 때문에 막힌 동작은 이유와 함께 비활성화한다.
@@ -257,6 +250,11 @@ List<EventPayActionSpec> actionsFor(Event event, EventPayment payment) {
       ? discounted - prereg
       : null;
   final lowAmount = balance != null && balance <= 0;
+  // 가등록 입금 후 남은 완등록금: 기록된 가등록 입금액 기준.
+  final recordedBalance = discounted == null
+      ? null
+      : discounted - (payment.preregPaidAmount ?? prereg ?? 0);
+  final noBalanceLeft = recordedBalance != null && recordedBalance <= 0;
 
   switch (payment.paymentState) {
     case EventPaymentState.none:
@@ -304,8 +302,8 @@ List<EventPayActionSpec> actionsFor(Event event, EventPayment payment) {
             label: '완등록금 확인',
             expectedState: EventPaymentState.preregPaid,
             type: EventPayType.balance,
-            amount: balance,
-            disabledReason: lowAmount ? _lowAmountReason : null,
+            amount: recordedBalance,
+            disabledReason: noBalanceLeft ? _noBalanceReason : null,
           ),
         const EventPayActionSpec(
           kind: EventPayActionKind.undoPrereg,

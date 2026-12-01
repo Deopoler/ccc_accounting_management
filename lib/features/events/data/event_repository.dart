@@ -52,6 +52,29 @@ class EventRepository {
       .eq('id', id)
       .expectAffected();
 
+  /// 가등록 없던 이벤트를 가등록 이벤트로 바꾼다. 이미 낸 회원 처리와 이벤트 수정이 한 번에 저장된다.
+  /// 이미 가등록 이벤트이면(다른 관리자가 먼저 바꿈) 실패한다.
+  Future<void> convertEventToPrereg(String id, EventInput input) {
+    final paidAs = input.convertPaidAs;
+    if (paidAs == null) {
+      throw ArgumentError('convertPaidAs 가 필요합니다.');
+    }
+    final json = input.toJson();
+    return _rpc('admin_convert_event_to_prereg', {
+      'p_event_id': id,
+      'p_title': json['title'],
+      'p_amount': json['amount'],
+      'p_due_date': json['due_date'],
+      'p_description': json['description'],
+      'p_deposit_name': json['deposit_name'],
+      'p_auto_enroll_new_members': json['auto_enroll_new_members'],
+      'p_prereg_amount': json['prereg_amount'],
+      'p_prereg_discount': json['prereg_discount'],
+      'p_prereg_end_date': json['prereg_end_date'],
+      'p_paid_as': paidAs.wire,
+    }, staleMessage: '이미 가등록 이벤트입니다. 새로고침 후 다시 시도해 주세요.');
+  }
+
   Future<void> deleteEvent(String id) =>
       _client.from('events').delete().eq('id', id).expectAffected();
 

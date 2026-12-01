@@ -113,6 +113,17 @@ String? dDayLabel(int? daysLeft) {
   return '마감';
 }
 
+/// 기존 이벤트를 가등록 이벤트로 바꿀 때 이미 낸 회원을 어떻게 볼지. 서버 admin_convert_event_to_prereg 의 p_paid_as.
+enum EventConvertPaidAs {
+  full('full', '완등록으로'),
+  prereg('prereg', '가등록으로');
+
+  const EventConvertPaidAs(this.wire, this.label);
+
+  final String wire;
+  final String label;
+}
+
 class EventInput {
   const EventInput({
     required this.title,
@@ -124,6 +135,7 @@ class EventInput {
     this.preregAmount,
     this.preregDiscount,
     this.preregEndDate,
+    this.convertPaidAs,
   });
 
   final String title;
@@ -135,6 +147,9 @@ class EventInput {
   final int? preregAmount;
   final int? preregDiscount;
   final DateTime? preregEndDate;
+
+  /// 가등록 없던 이벤트에 가등록을 켜는 수정일 때만 값이 있다. 있으면 일반 수정 대신 전환 RPC 로 저장한다.
+  final EventConvertPaidAs? convertPaidAs;
 
   Map<String, dynamic> toJson() => {
     'title': title,
@@ -318,7 +333,9 @@ class EventPayment {
 
     final prereg = event.preregAmount!;
     final discounted = full - event.preregDiscount!;
+    // 설정 기준 잔금(가등록/합산을 받을 수 있는지)과 기록 기준 잔금(가등록 입금 후 남은 금액).
     final balance = discounted - prereg;
+    final recordedBalance = discounted - (preregPaidAmount ?? prereg);
     final period = depositDate == null
         ? 'none'
         : _dateOnly(depositDate).isAfter(_dateOnly(event.preregEndDate!))
@@ -334,7 +351,7 @@ class EventPayment {
       remaining = 0;
     } else if (paymentState == EventPaymentState.preregPaid) {
       payableType = 'balance';
-      expected = remaining = balance;
+      expected = remaining = max(recordedBalance, 0);
     } else if (period == 'prereg' && balance > 0 && depositAmount == discounted) {
       payableType = 'prereg_and_balance';
       expected = remaining = discounted;
@@ -345,7 +362,7 @@ class EventPayment {
       payableType = 'full';
       expected = remaining = full;
     }
-    if (balance <= 0 && !isFullPaid) {
+    if (balance <= 0 && paymentState == EventPaymentState.none) {
       expected = remaining = 0;
     }
     return EventAmountResult(

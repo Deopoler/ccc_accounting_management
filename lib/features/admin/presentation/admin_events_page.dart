@@ -277,7 +277,12 @@ class _EventFormDialogState extends State<_EventFormDialog> {
     text: widget.initial?.preregDiscount?.toString(),
   );
   late DateTime? _preregEnd = widget.initial?.preregEndDate;
+  EventConvertPaidAs _convertPaidAs = EventConvertPaidAs.full;
   bool _submitted = false;
+
+  /// 가등록 없던 이벤트에 가등록을 켜는 중인지. 이때만 이미 낸 금액 처리를 고른다.
+  bool get _converting =>
+      widget.initial != null && !widget.initial!.hasPrereg && _preregOn;
 
   @override
   void dispose() {
@@ -337,6 +342,7 @@ class _EventFormDialogState extends State<_EventFormDialog> {
         preregAmount: _preregOn ? int.parse(_preregAmount.text) : null,
         preregDiscount: _preregOn ? int.parse(_preregDiscount.text) : null,
         preregEndDate: _preregOn ? _preregEnd : null,
+        convertPaidAs: _converting ? _convertPaidAs : null,
       ),
     );
   }
@@ -482,6 +488,24 @@ class _EventFormDialogState extends State<_EventFormDialog> {
                         ],
                       ),
                     ),
+                    if (_converting) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        '이미 낸 금액',
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                      const SizedBox(height: 8),
+                      SegmentedButton<EventConvertPaidAs>(
+                        segments: [
+                          for (final v in EventConvertPaidAs.values)
+                            ButtonSegment(value: v, label: Text(v.label)),
+                        ],
+                        selected: {_convertPaidAs},
+                        showSelectedIcon: false,
+                        onSelectionChanged: (s) =>
+                            setState(() => _convertPaidAs = s.first),
+                      ),
+                    ],
                     if (preview != null) ...[
                       const SizedBox(height: 12),
                       Text(

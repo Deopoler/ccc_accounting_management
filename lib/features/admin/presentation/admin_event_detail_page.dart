@@ -209,10 +209,15 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
     final input = await showEventFormDialog(context, initial: event);
     if (input == null || !mounted) return;
     try {
-      await ref.read(eventRepositoryProvider).updateEvent(event.id, input);
+      final repo = ref.read(eventRepositoryProvider);
+      await (input.convertPaidAs == null
+          ? repo.updateEvent(event.id, input)
+          : repo.convertEventToPrereg(event.id, input));
       _refreshLists();
       if (mounted) showSnack(context, '이벤트를 수정했습니다.');
     } catch (e) {
+      // 다른 관리자가 먼저 바꿨을 수 있으니 서버 값을 다시 받는다.
+      _refreshLists();
       if (mounted) showErrorSnack(context, e);
     }
   }
