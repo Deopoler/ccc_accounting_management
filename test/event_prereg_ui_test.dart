@@ -193,6 +193,42 @@ void main() {
       );
     });
 
+    test('전환 때 낸 금액으로 개인 금액을 맞춘 행은 차이가 없다', () {
+      // 개인 금액 20000이 가등록 설정보다 낮아 금액 규칙은 0원을 돌려주지만, 낸 금액이 곧 목표다.
+      expect(
+        differenceOf(
+          _event(),
+          EventPayment(
+            id: 'p1',
+            eventId: 'e1',
+            userId: 'u1',
+            isPaid: true,
+            paidAt: null,
+            amountOverride: 20000,
+            paymentState: EventPaymentState.fullPaid,
+            paidAmount: 20000,
+          ),
+        ),
+        isNull,
+      );
+      // 가등록 입금 기록이 있는 완납은 개인 금액이 낸 금액과 같아도 할인 적용 합계와 다르면 차이를 보여준다.
+      expect(
+        differenceOf(
+          _event(),
+          _payment('1', EventPaymentState.fullPaid, override: 100000, paid: 100000, preregPaid: 30000),
+        ),
+        isNotNull,
+      );
+      // 개인 금액과 낸 금액이 다르면 기존처럼 차이를 보여준다.
+      expect(
+        differenceOf(
+          _event(),
+          _payment('1', EventPaymentState.fullPaid, override: 120000, paid: 100000),
+        ),
+        isNotNull,
+      );
+    });
+
     test('옛 행(기록 금액 없음)은 차이를 만들지 않는다', () {
       expect(
         differenceOf(_event(), _payment('1', EventPaymentState.fullPaid)),

@@ -1621,3 +1621,68 @@ describe('기존 이벤트 전환 RPC (admin_convert_event_to_prereg)', () => {
     });
   });
 });
+
+describe('전환 뒤 완납으로 남는 행은 낸 금액이 목표 금액이다', () => {
+  const t = setup();
+  beforeEach(() => t.init());
+
+  const convert = (eventId, { amount = 100000, prereg = 30000, discount = 10000, paidAs = 'full' } = {}) =>
+    asUser(t.ctx.db, t.ctx.admin,
+      `select public.admin_convert_event_to_prereg($1, 'MT', $2, '2026-10-31', '', '', false, $3, $4, '2026-10-02', $5)`,
+      [eventId, amount, prereg, discount, paidAs]);
+  const legacyPaid = async (eventId, userId) => {
+    const id = await t.payment(eventId, userId);
+    await t.ctx.db.query('update public.event_payments set is_paid = true where id = $1', [id]);
+    return id;
+  };
+  const expectedOf = async (eventId) =>
+    Number((await t.ctx.db.query('select expected_amount from public.event_payment_summaries where event_id = $1', [eventId])).rows[0].expected_amount);
+
+  test('완등록으로: 전체 금액을 올려도 이미 낸 행은 낸 금액이 목표라 미수가 생기지 않는다', async () => {
+    const eventId = await t.event();
+    const paid = await legacyPaid(eventId, t.ctx.hong);
+    await t.payment(eventId, t.ctx.kim);
+    await convert(eventId, { amount: 150000 });
+
+    const r = await t.row(paid);
+    assert.equal(r.paid_amount, 100000);
+    assert.equal(r.amount_override, 100000);
+    assert.equal(r.payment_state, 'full_paid');
+    // 낸 행은 100000, 안 낸 행은 새 전체 금액 150000
+    assert.equal(await expectedOf(eventId), 250000);
+  });
+
+  test('가등록으로: 할인 적용 합계 이상 낸 행은 완납으로 남고 낸 금액이 목표가 된다', async () => {
+    const eventId = await t.event({ amount: 95000 });
+    const enough = await legacyPaid(eventId, t.ctx.hong);
+    await convert(eventId, { amount: 100000, paidAs: 'prereg' });
+    const r = await t.row(enough);
+    assert.equal(r.payment_state, 'full_paid');
+    assert.equal(r.paid_amount, 95000);
+    assert.equal(r.amount_override, 95000);
+  });
+
+  test('가등록으로: 부족하게 낸 행은 가등록 입금이 되고 개인 금액은 그대로다', async () => {
+    const eventId = await t.event({ amount: 40000 });
+    const part = await legacyPaid(eventId, t.ctx.hong);
+    await convert(eventId, { amount: 100000, paidAs: 'prereg' });
+    const r = await t.row(part);
+    assert.equal(r.payment_state, 'prereg_paid');
+    assert.equal(r.prereg_paid_amount, 40000);
+    assert.equal(r.amount_override, null);
+  });
+
+  test('목표보다 많이 낸 행과 정확히 낸 행은 개인 금액을 바꾸지 않는다', async () => {
+    const eventId = await t.event({ amount: 100000 });
+    const over = await legacyPaid(eventId, t.ctx.hong);
+    await convert(eventId, { amount: 80000, prereg: 30000, discount: 10000 });
+    const r = await t.row(over);
+    assert.equal(r.paid_amount, 100000);
+    assert.equal(r.amount_override, null);
+
+    const eventId2 = await t.event({ amount: 100000 });
+    const exact = await legacyPaid(eventId2, t.ctx.kim);
+    await convert(eventId2, { amount: 100000 });
+    assert.equal((await t.row(exact)).amount_override, null);
+  });
+});

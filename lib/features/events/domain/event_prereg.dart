@@ -190,6 +190,10 @@ PaymentDifference? differenceOf(Event event, EventPayment payment) {
     case EventPaymentState.fullPaid:
       final recorded = payment.paidAmount;
       if (recorded == null) return null;
+      // 전환 때 낸 금액으로 개인 금액을 맞춘 행(가등록 입금 기록이 없는 완납)은 그 금액이 곧 목표라 차이가 없다.
+      if (payment.preregPaidAt == null && payment.amountOverride == recorded) {
+        return null;
+      }
       final expected = payment.amountAt(event, null).expectedAmount;
       if (recorded == expected) return null;
       return PaymentDifference(label: '납부', recorded: recorded, expected: expected);
