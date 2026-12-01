@@ -1206,6 +1206,9 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
                           ),
                           const SizedBox(width: 8),
                           OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(64, 44),
+                            ),
                             onPressed:
                                 displayTargets == null || targetsAsync.isLoading
                                 ? null
