@@ -9,6 +9,7 @@ import '../../settings/presentation/bank_account_card.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../domain/event.dart';
+import '../domain/event_prereg.dart';
 import 'event_providers.dart';
 import 'widgets/event_widgets.dart';
 import '../../campus/presentation/campus_providers.dart';
@@ -131,6 +132,10 @@ class _EventCard extends ConsumerWidget {
     final profile = ref.watch(currentProfileProvider).value;
     final p = payment;
     final needsPayment = !paymentLoading && p != null && !p.isPaid;
+    // 가등록 이벤트(또는 가등록 입금이 남은 행)는 기간과 상태에 따라 지금 낼 금액이 다르다.
+    final preregTerms = !paymentLoading && p != null && usesPreregTerms(event, p);
+    final today = seoulDate(DateTime.now());
+    final payNow = preregTerms ? payNowFor(event, p, today) : null;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
@@ -150,7 +155,7 @@ class _EventCard extends ConsumerWidget {
                 if (paymentLoading)
                   const SkeletonBox(width: 52, height: 22)
                 else
-                  PaymentBadge(payment: payment),
+                  PaymentBadge(payment: payment, event: event),
               ],
             ),
             const SizedBox(height: 6),
@@ -165,18 +170,20 @@ class _EventCard extends ConsumerWidget {
                   ],
                 ),
               )
+            else if (preregTerms)
+              MemberPayNow(event: event, payment: p, today: today)
             else
               EventMetaLine(event: event, payment: payment),
             if (event.description.isNotEmpty) ...[
               const SizedBox(height: 10),
               Text(event.description, style: theme.textTheme.bodyMedium),
             ],
-            if (needsPayment) ...[
+            if (needsPayment && (payNow == null || payNow.amount != null)) ...[
               const SizedBox(height: 16),
               BankAccountCard(
                 embedded: true,
                 title: '이 이벤트 송금 안내',
-                amount: p.amountFor(event),
+                amount: payNow?.amount ?? p.amountFor(event),
                 depositName: profile == null
                     ? null
                     : event.depositNameFor(

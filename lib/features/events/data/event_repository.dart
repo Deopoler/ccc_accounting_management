@@ -7,7 +7,7 @@ import '../domain/event.dart';
 const _paymentColumns =
     'id, event_id, user_id, is_paid, paid_at, confirmed_by, confirmed_deposit_id, '
     'amount_override, payment_state, prereg_deposit_id, prereg_paid_at, '
-    'prereg_confirmed_by, prereg_paid_amount, paid_amount, '
+    'prereg_confirmed_by, prereg_paid_amount, paid_amount, paid_whole_total, '
     'member:profiles!event_payments_user_id_fkey(student_id, name)';
 
 class EventRepository {
@@ -71,7 +71,8 @@ class EventRepository {
         .from('event_payments')
         .select(
           'id, event_id, user_id, is_paid, paid_at, confirmed_by, '
-          'confirmed_deposit_id, amount_override',
+          'confirmed_deposit_id, amount_override, payment_state, '
+          'prereg_paid_at, prereg_paid_amount, paid_amount, paid_whole_total',
         )
         .eq('user_id', userId);
     return {
@@ -90,6 +91,16 @@ class EventRepository {
             (a.member?.studentId ?? '').compareTo(b.member?.studentId ?? ''),
       );
     return list;
+  }
+
+  /// 한 행의 현재 값. 돈 동작 직전에 화면 캐시 대신 서버 값을 다시 받을 때 쓴다.
+  Future<EventPayment?> fetchPayment(String paymentId) async {
+    final row = await _client
+        .from('event_payments')
+        .select(_paymentColumns)
+        .eq('id', paymentId)
+        .maybeSingle();
+    return row == null ? null : EventPayment.fromJson(row);
   }
 
   /// 송금 여부 변경(가등록이 없는 이벤트의 전액 확인/해제). 확인 시각/확인자는 DB 트리거가 기록한다.

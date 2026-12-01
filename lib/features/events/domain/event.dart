@@ -220,6 +220,7 @@ class EventPayment {
     this.preregPaidAmount,
     this.paidAmount,
     this.preregDepositId,
+    this.paidWholeTotal = false,
     this.member,
   }) : paymentState =
            paymentState ??
@@ -251,6 +252,7 @@ class EventPayment {
       preregPaidAmount: json['prereg_paid_amount'] as int?,
       paidAmount: json['paid_amount'] as int?,
       preregDepositId: json['prereg_deposit_id'] as String?,
+      paidWholeTotal: json['paid_whole_total'] as bool? ?? false,
       member: profile == null
           ? null
           : EventMember(
@@ -281,6 +283,9 @@ class EventPayment {
   /// 완납으로 기록된 총 납부액. 옛 행은 null (이때는 [amountFor] 로 대신한다).
   final int? paidAmount;
   final String? preregDepositId;
+
+  /// 가등록 + 잔금을 한 번에 받은 합산 건.
+  final bool paidWholeTotal;
   final EventMember? member;
 
   bool get hasCustomAmount => amountOverride != null;
@@ -375,6 +380,7 @@ class EventPayment {
       preregPaidAmount: preregPaidAmount,
       paidAmount: paid ? paidAmount : null,
       preregDepositId: preregDepositId,
+      paidWholeTotal: paid ? paidWholeTotal : false,
       member: member,
     );
   }
@@ -387,6 +393,12 @@ class EventSummary {
     required this.paidCount,
     required this.collectedAmount,
     required this.expectedAmount,
+    this.preregCount = 0,
+    this.preregCollected = 0,
+    this.balancePaidCount = 0,
+    this.fullPaidCount = 0,
+    this.balanceCollected,
+    this.fullCollected,
   });
 
   factory EventSummary.fromJson(Map<String, dynamic> json) => EventSummary(
@@ -394,6 +406,10 @@ class EventSummary {
     paidCount: json['paid_count'] as int,
     collectedAmount: (json['collected_amount'] as num).toInt(),
     expectedAmount: (json['expected_amount'] as num? ?? 0).toInt(),
+    preregCount: (json['prereg_count'] as num? ?? 0).toInt(),
+    preregCollected: (json['prereg_collected'] as num? ?? 0).toInt(),
+    balancePaidCount: (json['balance_paid_count'] as num? ?? 0).toInt(),
+    fullPaidCount: (json['full_paid_count'] as num? ?? 0).toInt(),
   );
 
   /// 개인별 금액을 반영해 계산한다.
@@ -405,6 +421,12 @@ class EventSummary {
     var collected = 0;
     var expected = 0;
     var count = 0;
+    var preregCount = 0;
+    var preregCollected = 0;
+    var balancePaid = 0;
+    var fullPaid = 0;
+    var balanceCollected = 0;
+    var fullCollected = 0;
     for (final p in payments) {
       final full = p.amountFor(event);
       count++;
@@ -412,13 +434,26 @@ class EventSummary {
       expected += event.hasPrereg && p.preregPaidAt != null
           ? max(full - event.preregDiscount!, 0)
           : full;
+      final preregAmount = p.preregPaidAmount ?? 0;
+      if (p.preregPaidAt != null) {
+        preregCount++;
+        preregCollected += preregAmount;
+      }
       if (p.isPaid) {
         paid++;
-        collected += event.hasPrereg || p.preregPaidAt != null
+        final total = event.hasPrereg || p.preregPaidAt != null
             ? (p.paidAmount ?? full)
             : full;
+        collected += total;
+        if (p.preregPaidAt != null) {
+          balancePaid++;
+          balanceCollected += total - preregAmount;
+        } else {
+          fullPaid++;
+          fullCollected += total;
+        }
       } else {
-        collected += p.preregPaidAmount ?? 0;
+        collected += preregAmount;
       }
     }
     return EventSummary(
@@ -426,6 +461,12 @@ class EventSummary {
       paidCount: paid,
       collectedAmount: collected,
       expectedAmount: expected,
+      preregCount: preregCount,
+      preregCollected: preregCollected,
+      balancePaidCount: balancePaid,
+      fullPaidCount: fullPaid,
+      balanceCollected: balanceCollected,
+      fullCollected: fullCollected,
     );
   }
 
@@ -442,6 +483,24 @@ class EventSummary {
 
   /// 대상 전원의 금액 합계 (개인별 금액 반영).
   final int expectedAmount;
+
+  /// 가등록 입금을 한 회원 수(잔금까지 낸 회원 포함)와 그 입금 합계.
+  final int preregCount;
+  final int preregCollected;
+
+  /// 가등록 후 완납한 회원 수(잔금 또는 합산) / 가등록 없이 완납한 회원 수.
+  final int balancePaidCount;
+  final int fullPaidCount;
+
+  /// 잔금으로 받은 금액 / 가등록 없이 전액으로 받은 금액. 서버 요약 뷰에는 없어 행 목록에서 계산했을 때만 있다.
+  final int? balanceCollected;
+  final int? fullCollected;
+
+  /// 가등록 입금 후 아직 잔금을 내지 않은 회원 수.
+  int get preregPendingCount => preregCount - balancePaidCount;
+
+  /// 가등록 관련 기록이 있어 가등록 단계별 숫자를 보여줄 가치가 있다.
+  bool get hasPreregActivity => preregCount > 0;
 
   int get unpaidCount => targetCount - paidCount;
 

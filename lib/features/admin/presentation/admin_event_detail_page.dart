@@ -18,13 +18,15 @@ import '../../campus/presentation/campus_providers.dart';
 import '../../deposits/presentation/deposit_providers.dart';
 import '../../../core/utils/korean_search.dart';
 import '../../events/domain/event.dart';
+import '../../events/domain/event_prereg.dart';
 import '../../events/presentation/event_providers.dart';
 import '../../events/presentation/widgets/event_widgets.dart';
 import '../domain/csv_exports.dart';
 import 'admin_events_page.dart';
 import 'member_providers.dart';
 
-enum _PaidFilter { all, unpaid, paid }
+/// 가등록 이벤트에서 unpaid = 미등록, prereg = 가등록, paid = 완등록.
+enum _PaidFilter { all, unpaid, prereg, paid }
 
 class AdminEventDetailPage extends ConsumerStatefulWidget {
   const AdminEventDetailPage({super.key, required this.eventId});
@@ -75,6 +77,68 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
       ref.invalidate(eventSummariesProvider);
     } catch (e) {
       if (mounted) showErrorSnack(context, e);
+      // 다른 관리자가 먼저 바꿨을 수 있다. 화면 값을 믿지 않고 서버 값을 다시 받는다.
+      _refreshLists();
+    } finally {
+      if (mounted) setState(() => _busy.remove(p.id));
+    }
+  }
+
+  /// 가등록 이벤트의 확인 / 해제. 돈이 걸린 동작이므로 직전에 서버 값을 다시 받아
+  /// 화면이 본 상태와 다르면 멈추고, 확인 문구는 새로 받은 값으로 만든다.
+  Future<void> _runAction(EventPayment p, EventPayActionSpec action) async {
+    if (_busy.contains(p.id)) return;
+    setState(() => _busy.add(p.id));
+    try {
+      final repo = ref.read(eventRepositoryProvider);
+      final (freshEvent, fresh) = await (
+        repo.fetchEvent(_id),
+        repo.fetchPayment(p.id),
+      ).wait;
+      if (!mounted) return;
+      if (freshEvent == null || fresh == null) {
+        showSnack(context, '대상을 찾을 수 없습니다. 목록을 새로 불러옵니다.');
+        _refreshLists();
+        return;
+      }
+      if (fresh.paymentState != action.expectedState) {
+        showSnack(context, '송금 상태가 바뀌었습니다. 새로 불러온 값으로 다시 확인해 주세요.');
+        _refreshLists();
+        return;
+      }
+      final current = actionsFor(freshEvent, fresh)
+          .where((a) => a.kind == action.kind)
+          .firstOrNull;
+      if (current == null || !current.enabled) {
+        showSnack(context, current?.disabledReason ?? '지금은 할 수 없는 동작입니다.');
+        _refreshLists();
+        return;
+      }
+      final text = confirmTextFor(freshEvent, fresh, current);
+      final ok = await showConfirmDialog(
+        context,
+        title: text.title,
+        message: text.message,
+        confirmLabel: current.label,
+        destructive: current.isUndo,
+      );
+      if (!ok || !mounted) return;
+      final notifier = ref.read(eventPaymentsProvider(_id).notifier);
+      if (current.isUndo) {
+        await notifier.undo(fresh.id, expectedState: current.expectedState);
+      } else {
+        await notifier.confirm(
+          fresh.id,
+          expectedState: current.expectedState,
+          type: current.type!,
+        );
+      }
+      ref
+        ..invalidate(eventSummariesProvider)
+        ..invalidate(eventsProvider);
+    } catch (e) {
+      if (mounted) showErrorSnack(context, e);
+      _refreshLists();
     } finally {
       if (mounted) setState(() => _busy.remove(p.id));
     }
@@ -245,9 +309,20 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
         ? EventSummary.fromPayments(all, e)
         : null;
     final q = _search.text.trim().toLowerCase();
+    final preregEvent = e?.hasPrereg ?? false;
     final filtered = all.where((p) {
-      if (_filter == _PaidFilter.paid && !p.isPaid) return false;
-      if (_filter == _PaidFilter.unpaid && p.isPaid) return false;
+      if (preregEvent) {
+        final wanted = switch (_filter) {
+          _PaidFilter.all => null,
+          _PaidFilter.unpaid => EventPaymentState.none,
+          _PaidFilter.prereg => EventPaymentState.preregPaid,
+          _PaidFilter.paid => EventPaymentState.fullPaid,
+        };
+        if (wanted != null && p.paymentState != wanted) return false;
+      } else {
+        if (_filter == _PaidFilter.paid && !p.isPaid) return false;
+        if (_filter == _PaidFilter.unpaid && p.isPaid) return false;
+      }
       if (q.isEmpty) return true;
       final m = p.member;
       return m != null &&
@@ -255,6 +330,15 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
               m.studentId.toLowerCase().contains(q));
     });
     final visible = sortEventPayments(filtered, _sort);
+    // 돈 동작은 이벤트와 송금 목록이 모두 온전히 있고 다시 받는 중이 아닐 때만 연다.
+    final actionsEnabled =
+        e != null &&
+        payments.hasUsableValue &&
+        !payments.isLoading &&
+        !payments.isRefreshing &&
+        !event.isRefreshing;
+    int countState(EventPaymentState st) =>
+        all.where((p) => p.paymentState == st).length;
 
     final theme = Theme.of(context);
     return RefreshOverlay(
@@ -367,6 +451,10 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
                         const SizedBox(height: 16),
                         if (summary != null) ...[
                           PaymentProgress(summary: summary),
+                          if (e.hasPrereg || summary.hasPreregActivity) ...[
+                            const SizedBox(height: 8),
+                            PreregBreakdown(summary: summary),
+                          ],
                           const SizedBox(height: 12),
                           LabeledValue(
                             label: '미납 ${summary.unpaidCount}명 · 미수금',
@@ -411,14 +499,35 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
                   _PaidFilter.all,
                   summary == null ? '전체' : '전체 ${summary.targetCount}',
                 ),
-                (
-                  _PaidFilter.unpaid,
-                  summary == null ? '미납' : '미납 ${summary.unpaidCount}',
-                ),
-                (
-                  _PaidFilter.paid,
-                  summary == null ? '완납' : '완납 ${summary.paidCount}',
-                ),
+                if (preregEvent) ...[
+                  (
+                    _PaidFilter.unpaid,
+                    summary == null
+                        ? '미등록'
+                        : '미등록 ${countState(EventPaymentState.none)}',
+                  ),
+                  (
+                    _PaidFilter.prereg,
+                    summary == null
+                        ? '가등록'
+                        : '가등록 ${countState(EventPaymentState.preregPaid)}',
+                  ),
+                  (
+                    _PaidFilter.paid,
+                    summary == null
+                        ? '완등록'
+                        : '완등록 ${countState(EventPaymentState.fullPaid)}',
+                  ),
+                ] else ...[
+                  (
+                    _PaidFilter.unpaid,
+                    summary == null ? '미납' : '미납 ${summary.unpaidCount}',
+                  ),
+                  (
+                    _PaidFilter.paid,
+                    summary == null ? '완납' : '완납 ${summary.paidCount}',
+                  ),
+                ],
               ])
                 ChoiceChip(
                   label: Text(label),
@@ -516,7 +625,9 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
                           payment: p,
                           compact: compact,
                           busy: _busy.contains(p.id),
+                          actionsEnabled: actionsEnabled,
                           onToggle: (v) => _toggle(p, v),
+                          onAction: (a) => _runAction(p, a),
                           onEditAmount: () => _editAmount(e, p),
                           onRemove: () => _removeTarget(p),
                         ),
@@ -538,7 +649,9 @@ class _PaymentTargetRow extends StatelessWidget {
     required this.payment,
     required this.compact,
     required this.busy,
+    required this.actionsEnabled,
     required this.onToggle,
+    required this.onAction,
     required this.onEditAmount,
     required this.onRemove,
   });
@@ -547,7 +660,11 @@ class _PaymentTargetRow extends StatelessWidget {
   final EventPayment payment;
   final bool compact;
   final bool busy;
+
+  /// 이벤트와 송금 목록이 온전히 불러와져 있고 다시 받는 중이 아니다.
+  final bool actionsEnabled;
   final ValueChanged<bool> onToggle;
+  final ValueChanged<EventPayActionSpec> onAction;
   final VoidCallback onEditAmount;
   final VoidCallback onRemove;
 
@@ -557,14 +674,16 @@ class _PaymentTargetRow extends StatelessWidget {
     final p = payment;
     final e = event;
     final name = p.member?.name ?? '-';
+    final preregTerms = usesPreregTerms(e, p);
+    final amountText = preregTerms
+        ? '전액 ${formatWon(p.amountFor(e))}'
+        : formatWon(p.amountFor(e));
     final subtitle = Text.rich(
       TextSpan(
         children: [
           TextSpan(text: '${p.member?.studentId ?? '-'} · '),
           TextSpan(
-            text: p.hasCustomAmount
-                ? '${formatWon(p.amountFor(e))} (조정됨)'
-                : formatWon(p.amountFor(e)),
+            text: p.hasCustomAmount ? '$amountText (조정됨)' : amountText,
             style: p.hasCustomAmount
                 ? TextStyle(
                     color: context.colors.textPrimary,
@@ -582,26 +701,91 @@ class _PaymentTargetRow extends StatelessWidget {
           if (p.isAutoConfirmed) const TextSpan(text: ' · 자동 확인'),
         ],
       ),
-      style: compact
+      style: compact || preregTerms
           ? theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             )
           : null,
     );
-    final paidSwitch = MergeSemantics(
-      child: Semantics(
-        label: '$name 납부 완료',
-        child: Switch(value: p.isPaid, onChanged: busy ? null : onToggle),
-      ),
-    );
     final moreMenu = PopupMenuButton<String>(
       tooltip: '더보기',
-      enabled: !busy,
+      enabled: !busy && actionsEnabled,
       onSelected: (v) => v == 'amount' ? onEditAmount() : onRemove(),
       itemBuilder: (_) => const [
         PopupMenuItem(value: 'amount', child: Text('금액 변경')),
         PopupMenuItem(value: 'remove', child: Text('대상에서 제외')),
       ],
+    );
+
+    if (preregTerms) {
+      final actions = actionsFor(e, p);
+      final blocked = actions
+          .map((a) => a.disabledReason)
+          .whereType<String>()
+          .toSet();
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(child: Text(name, style: theme.textTheme.bodyLarge)),
+                PaymentBadge(payment: p, event: e),
+                moreMenu,
+              ],
+            ),
+            const SizedBox(height: 2),
+            subtitle,
+            const SizedBox(height: 4),
+            PaymentStatusDetail(event: e, payment: p),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final a in actions)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    child: a.isUndo
+                        ? OutlinedButton(
+                            onPressed: busy || !actionsEnabled || !a.enabled
+                                ? null
+                                : () => onAction(a),
+                            child: Text(a.label),
+                          )
+                        : FilledButton.tonal(
+                            onPressed: busy || !actionsEnabled || !a.enabled
+                                ? null
+                                : () => onAction(a),
+                            child: Text(a.label),
+                          ),
+                  ),
+              ],
+            ),
+            for (final reason in blocked)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  reason,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    final paidSwitch = MergeSemantics(
+      child: Semantics(
+        label: '$name 납부 완료',
+        child: Switch(
+          value: p.isPaid,
+          onChanged: busy || !actionsEnabled ? null : onToggle,
+        ),
+      ),
     );
 
     if (compact) {

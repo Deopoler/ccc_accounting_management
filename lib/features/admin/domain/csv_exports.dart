@@ -88,7 +88,10 @@ List<List<Object?>> unpaidCsvRows(
                 studentId: p.member!.studentId,
               ),
         event.title,
-        p.amountFor(event),
+        // 가등록 입금이 있는 회원은 남은 금액(잔금)을 적는다.
+        p.paymentState == EventPaymentState.preregPaid
+            ? p.amountAt(event, null).remaining
+            : p.amountFor(event),
         event.dueDate == null ? '' : toDateOnly(event.dueDate!),
       ],
   ];

@@ -98,6 +98,34 @@ class EventPaymentsNotifier extends AsyncNotifier<List<EventPayment>> {
     ref.invalidateSelf();
   }
 
+  /// 가등록 / 잔금 / 완납 / 합산 확인. 화면에서 상태를 추측하지 않고 서버 값을 다시 받는다.
+  Future<void> confirm(
+    String paymentId, {
+    required EventPaymentState expectedState,
+    required EventPayType type,
+  }) async {
+    await ref
+        .read(eventRepositoryProvider)
+        .confirmPayment(paymentId, expectedState: expectedState, type: type);
+    _afterMoneyChange();
+  }
+
+  Future<void> undo(
+    String paymentId, {
+    required EventPaymentState expectedState,
+  }) async {
+    await ref
+        .read(eventRepositoryProvider)
+        .undoPayment(paymentId, expectedState: expectedState);
+    _afterMoneyChange();
+  }
+
+  void _afterMoneyChange() {
+    if (!ref.mounted) return;
+    ref.invalidate(unpaidLinkTargetsProvider);
+    ref.invalidateSelf();
+  }
+
   Future<void> setAmountOverride(String paymentId, int? amount) async {
     await ref
         .read(eventRepositoryProvider)

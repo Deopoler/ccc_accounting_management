@@ -11,6 +11,7 @@ import '../../../core/widgets/skeleton.dart';
 import '../../../core/widgets/state_views.dart';
 import '../../campus/presentation/campus_providers.dart';
 import '../../events/domain/event.dart';
+import '../../events/domain/event_prereg.dart';
 import '../../events/presentation/event_providers.dart';
 import '../../events/presentation/widgets/event_widgets.dart';
 
@@ -268,6 +269,15 @@ class _EventFormDialogState extends State<_EventFormDialog> {
   );
   late DateTime? _dueDate = widget.initial?.dueDate;
   late bool _autoEnroll = widget.initial?.autoEnrollNewMembers ?? false;
+  late bool _preregOn = widget.initial?.hasPrereg ?? false;
+  late final _preregAmount = TextEditingController(
+    text: widget.initial?.preregAmount?.toString(),
+  );
+  late final _preregDiscount = TextEditingController(
+    text: widget.initial?.preregDiscount?.toString(),
+  );
+  late DateTime? _preregEnd = widget.initial?.preregEndDate;
+  bool _submitted = false;
 
   @override
   void dispose() {
@@ -275,7 +285,28 @@ class _EventFormDialogState extends State<_EventFormDialog> {
     _amount.dispose();
     _description.dispose();
     _depositName.dispose();
+    _preregAmount.dispose();
+    _preregDiscount.dispose();
     super.dispose();
+  }
+
+  PreregFormErrors _preregErrors() => validatePreregForm(
+    amount: int.tryParse(_amount.text),
+    preregAmount: int.tryParse(_preregAmount.text),
+    discount: int.tryParse(_preregDiscount.text),
+    endDate: _preregEnd,
+    dueDate: _dueDate,
+  );
+
+  Future<void> _pickPreregEnd() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _preregEnd ?? _dueDate ?? now,
+      firstDate: DateTime(now.year - 1),
+      lastDate: DateTime(now.year + 2),
+    );
+    if (picked != null) setState(() => _preregEnd = picked);
   }
 
   Future<void> _pickDate() async {
@@ -290,7 +321,10 @@ class _EventFormDialogState extends State<_EventFormDialog> {
   }
 
   void _submit() {
-    if (!_formKey.currentState!.validate()) return;
+    final fieldsOk = _formKey.currentState!.validate();
+    setState(() => _submitted = true);
+    if (_preregOn && _preregErrors().hasAny) return;
+    if (!fieldsOk) return;
     Navigator.pop(
       context,
       EventInput(
@@ -300,6 +334,9 @@ class _EventFormDialogState extends State<_EventFormDialog> {
         description: _description.text.trim(),
         depositName: _depositName.text.trim(),
         autoEnrollNewMembers: _autoEnroll,
+        preregAmount: _preregOn ? int.parse(_preregAmount.text) : null,
+        preregDiscount: _preregOn ? int.parse(_preregDiscount.text) : null,
+        preregEndDate: _preregOn ? _preregEnd : null,
       ),
     );
   }
@@ -307,6 +344,16 @@ class _EventFormDialogState extends State<_EventFormDialog> {
   @override
   Widget build(BuildContext context) {
     final creating = widget.initial == null;
+    final errors = _preregOn && _submitted
+        ? _preregErrors()
+        : const PreregFormErrors();
+    final preview = _preregOn
+        ? previewPrereg(
+            amount: int.tryParse(_amount.text),
+            preregAmount: int.tryParse(_preregAmount.text),
+            discount: int.tryParse(_preregDiscount.text),
+          )
+        : null;
     final availableHeight =
         MediaQuery.sizeOf(context).height -
         MediaQuery.viewInsetsOf(context).bottom;
@@ -350,6 +397,7 @@ class _EventFormDialogState extends State<_EventFormDialog> {
                     ),
                     keyboardType: TextInputType.number,
                     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    onChanged: (_) => setState(() {}),
                     validator: (v) {
                       final n = int.tryParse(v ?? '');
                       if (n == null) return '금액을 입력해 주세요.';
@@ -359,7 +407,11 @@ class _EventFormDialogState extends State<_EventFormDialog> {
                   ),
                   const SizedBox(height: 16),
                   InputDecorator(
-                    decoration: const InputDecoration(labelText: '마감일'),
+                    decoration: InputDecoration(
+                      labelText: '마감일',
+                      errorText: errors.dueDate,
+                      errorMaxLines: 3,
+                    ),
                     child: Row(
                       children: [
                         Expanded(
@@ -380,6 +432,82 @@ class _EventFormDialogState extends State<_EventFormDialog> {
                       ],
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('가등록 받기'),
+                    subtitle: const Text(
+                      '가등록금을 먼저 받고, 가등록 종료일 이후에 잔금을 받습니다. 가등록하지 않은 회원은 전액을 냅니다.',
+                    ),
+                    value: _preregOn,
+                    onChanged: (v) => setState(() => _preregOn = v),
+                  ),
+                  if (_preregOn) ...[
+                    const SizedBox(height: 8),
+                    TextFormField(
+                      controller: _preregAmount,
+                      decoration: InputDecoration(
+                        labelText: '가등록금',
+                        suffixText: '원',
+                        errorText: errors.preregAmount,
+                        errorMaxLines: 3,
+                      ),
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      controller: _preregDiscount,
+                      decoration: InputDecoration(
+                        labelText: '가등록 할인액',
+                        suffixText: '원',
+                        helperText: '가등록한 회원의 합계에서 빼는 금액입니다. 없으면 0을 입력합니다.',
+                        helperMaxLines: 2,
+                        errorText: errors.discount,
+                        errorMaxLines: 3,
+                      ),
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 16),
+                    InputDecorator(
+                      decoration: InputDecoration(
+                        labelText: '가등록 종료일',
+                        helperText: '이 날까지 입금한 가등록금을 가등록으로 봅니다. 다음 날부터 완등록 기간입니다.',
+                        helperMaxLines: 2,
+                        errorText: errors.endDate,
+                        errorMaxLines: 3,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _preregEnd == null
+                                  ? '선택해 주세요'
+                                  : formatDate(_preregEnd!),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _pickPreregEnd,
+                            child: const Text('선택'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (preview != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        preview.preregLine,
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                      Text(
+                        preview.fullLine,
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ],
+                  ],
                   const SizedBox(height: 16),
                   TextFormField(
                     controller: _depositName,
