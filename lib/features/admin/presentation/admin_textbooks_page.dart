@@ -109,7 +109,7 @@ class AdminTextbooksPage extends ConsumerWidget {
       ref,
       () => ref.read(textbookRepositoryProvider).deleteCategory(c.id),
       success: '카테고리를 삭제했습니다.',
-      fkMessage: '교재가 있는 카테고리는 삭제할 수 없습니다. 교재를 다른 카테고리로 옮긴 뒤 삭제해 주세요.',
+      fkMessage: '교재가 있는 카테고리는 삭제할 수 없습니다.',
     );
   }
 
@@ -223,7 +223,7 @@ class AdminTextbooksPage extends ConsumerWidget {
       ref,
       () => ref.read(textbookRepositoryProvider).deleteTextbook(t.id),
       success: '교재를 삭제했습니다.',
-      fkMessage: '이미 신청된 교재는 삭제할 수 없습니다. 대신 "신청 가능"을 꺼 주세요.',
+      fkMessage: '이미 신청된 교재는 삭제할 수 없습니다.',
     );
   }
 
@@ -303,7 +303,7 @@ class AdminTextbooksPage extends ConsumerWidget {
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Text(
-                '카테고리가 없으면 모든 교재가 "$uncategorizedName"로 보입니다.',
+                '카테고리가 없습니다.',
                 style: theme.textTheme.bodyMedium,
               ),
             )
@@ -417,7 +417,7 @@ class AdminTextbooksPage extends ConsumerWidget {
           else if (books.isEmpty)
             const EmptyView(
               icon: Icons.library_books_outlined,
-              message: '등록된 교재가 없습니다. 교재를 추가해 주세요.',
+              message: '등록된 교재가 없습니다.',
             )
           else
             for (final g in groups)
@@ -826,7 +826,6 @@ class _TextbookFormDialogState extends State<_TextbookFormDialog> {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('신청 가능'),
-                    subtitle: const Text('끄면 회원이 이 교재를 신청할 수 없습니다.'),
                     value: _active,
                     onChanged: (v) => setState(() => _active = v),
                   ),

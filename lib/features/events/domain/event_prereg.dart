@@ -10,8 +10,8 @@ DateTime seoulDate(DateTime t) {
 /// 서버가 기록할 지불 유형(get_event_payment_amount 의 payable_type)의 한글 이름.
 String payTypeLabel(String payableType) => switch (payableType) {
   'prereg' => '가등록',
-  'balance' => '잔금',
-  'prereg_and_balance' => '가등록+잔금',
+  'balance' => '완등록금',
+  'prereg_and_balance' => '가등록+완등록금',
   _ => '완납',
 };
 
@@ -48,7 +48,7 @@ PreregFormErrors validatePreregForm({
 }) {
   String? discountError;
   if (discount == null) {
-    discountError = '가등록 할인액을 입력해 주세요. 할인이 없으면 0을 입력합니다.';
+    discountError = '가등록 할인액을 입력해 주세요.';
   } else if (amount != null && discount >= amount) {
     discountError = '할인액은 이벤트 금액(${_won(amount)})보다 작아야 합니다.';
   }
@@ -62,7 +62,7 @@ PreregFormErrors validatePreregForm({
     final discounted = amount - discount;
     if (preregAmount >= discounted) {
       preregError =
-          '가등록금은 할인 적용 금액(${_won(discounted)})보다 작아야 합니다. 잔금이 남아야 합니다.';
+          '가등록금은 할인 적용 금액(${_won(discounted)})보다 작아야 합니다.';
     }
   }
 
@@ -102,7 +102,7 @@ class PreregPreview {
   /// 비가등록자 전액.
   final int full;
 
-  String get preregLine => '가등록자: 가등록 ${_won(prereg)} + 잔금 ${_won(balance)} = 합계 ${_won(total)}';
+  String get preregLine => '가등록자: 가등록 ${_won(prereg)} + 완등록금 ${_won(balance)} = 합계 ${_won(total)}';
 
   String get fullLine => '비가등록자: 전액 ${_won(full)}';
 }
@@ -244,7 +244,7 @@ class EventPayActionSpec {
   bool get enabled => disabledReason == null;
 }
 
-const _lowAmountReason = '개인 금액이 가등록 설정보다 낮아 가등록 / 잔금으로 확인할 수 없습니다.';
+const _lowAmountReason = '개인 금액이 낮아 확인할 수 없습니다.';
 
 /// 가등록 용어를 쓰는 행의 상태별 동작. 유효하지 않은 동작은 아예 넣지 않고,
 /// 설정 때문에 막힌 동작은 이유와 함께 비활성화한다.
@@ -282,7 +282,7 @@ List<EventPayActionSpec> actionsFor(Event event, EventPayment payment) {
         ),
         EventPayActionSpec(
           kind: EventPayActionKind.confirmWhole,
-          label: '가등록+잔금 한 번에',
+          label: '가등록+완등록금 한 번에',
           expectedState: EventPaymentState.none,
           type: EventPayType.preregAndBalance,
           amount: discounted,
@@ -301,7 +301,7 @@ List<EventPayActionSpec> actionsFor(Event event, EventPayment payment) {
         if (event.hasPrereg)
           EventPayActionSpec(
             kind: EventPayActionKind.confirmBalance,
-            label: '잔금 확인',
+            label: '완등록금 확인',
             expectedState: EventPaymentState.preregPaid,
             type: EventPayType.balance,
             amount: balance,
@@ -324,7 +324,7 @@ List<EventPayActionSpec> actionsFor(Event event, EventPayment payment) {
   }
 }
 
-/// 가등록 + 잔금을 한 번에 받은 합산 건인지.
+/// 가등록 + 완등록금을 한 번에 받은 합산 건인지.
 bool isWholeTotal(EventPayment p) =>
     p.paidWholeTotal ||
     (p.preregDepositId != null && p.preregDepositId == p.confirmedDepositId);
@@ -343,30 +343,25 @@ bool isWholeTotal(EventPayment p) =>
         message: '$name의 가등록금 ${_won(action.amount!)} 입금을 확인합니다.',
       );
     case EventPayActionKind.confirmBalance:
-      final paid = payment.preregPaidAmount;
       return (
-        title: '잔금 확인',
-        message:
-            '$name의 잔금 ${_won(action.amount!)} 입금을 확인하고 완등록으로 바꿉니다.'
-            '${paid == null ? '' : '\n이미 입금한 가등록금: ${_won(paid)}'}',
+        title: '완등록금 확인',
+        message: '$name의 완등록금 ${_won(action.amount!)} 입금을 확인합니다.',
       );
     case EventPayActionKind.confirmWhole:
       return (
-        title: '가등록과 잔금을 한 번에 확인',
-        message:
-            '$name이 할인 적용 합계 ${_won(action.amount!)}을 한 번에 입금한 것으로 확인합니다. '
-            '가등록과 완등록이 함께 처리됩니다.',
+        title: '가등록+완등록금 한 번에 확인',
+        message: '$name이 합계 ${_won(action.amount!)}을 한 번에 입금한 것으로 확인합니다.',
       );
     case EventPayActionKind.confirmFull:
       return (
         title: '완납 확인',
         message: event.hasPrereg
-            ? '$name의 전액 ${_won(action.amount!)} 입금을 확인합니다. 가등록 할인은 적용되지 않습니다.'
+            ? '$name의 전액 ${_won(action.amount!)} 입금을 확인합니다.'
             : '$name의 ${_won(action.amount!)} 입금을 확인합니다.',
       );
     case EventPayActionKind.undoBalance:
       final linked = payment.confirmedDepositId != null
-          ? '\n연결된 입금 내역은 확인 전 상태로 돌아갑니다.'
+          ? '\n연결된 입금은 미확인으로 돌아갑니다.'
           : '';
       if (!usesPreregTerms(event, payment)) {
         return (
@@ -377,24 +372,22 @@ bool isWholeTotal(EventPayment p) =>
       if (isWholeTotal(payment)) {
         return (
           title: '해제 (가등록 포함)',
-          message:
-              '$name은 가등록과 잔금을 한 번에 낸 건이라 해제하면 가등록과 완등록이 모두 풀리고 '
-              '미등록으로 돌아갑니다.$linked',
+          message: '$name은 한 번에 낸 건이라 가등록과 완등록이 모두 해제됩니다.$linked',
         );
       }
       return (
-        title: '잔금 해제',
+        title: '완등록금 해제',
         message:
-            '$name의 잔금(완납) 확인만 해제하고 가등록 상태로 돌립니다. 가등록 입금은 그대로 둡니다.\n'
-            '가등록 입금은 잔금을 먼저 취소해야 해제할 수 있습니다.$linked',
+            '$name의 완등록금 확인만 해제하고 가등록으로 돌립니다.\n'
+            '가등록은 완등록금을 먼저 취소해야 해제됩니다.$linked',
       );
     case EventPayActionKind.undoPrereg:
       final linked = payment.preregDepositId != null
-          ? '\n연결된 입금 내역은 확인 전 상태로 돌아갑니다.'
+          ? '\n연결된 입금은 미확인으로 돌아갑니다.'
           : '';
       return (
         title: '가등록 해제',
-        message: '$name의 가등록 입금 확인을 해제하고 미등록으로 돌립니다.$linked',
+        message: '$name의 가등록 확인을 해제합니다.$linked',
       );
   }
 }
@@ -407,7 +400,6 @@ class EventPayNow {
     required this.needsCheck,
     required this.title,
     this.amount,
-    this.notes = const [],
     this.paidLines = const [],
   });
 
@@ -417,12 +409,11 @@ class EventPayNow {
   /// 금액을 정할 수 없어 관리자 확인이 필요하다(개인 금액 설정 문제).
   final bool needsCheck;
 
-  /// 낼 금액의 이름: 가등록금 / 잔금 / 전액.
+  /// 낼 금액의 이름: 가등록금 / 완등록금 / 전액.
   final String title;
 
   /// 지금 낼 금액. [done] 이거나 [needsCheck] 면 null.
   final int? amount;
-  final List<String> notes;
 
   /// 이미 낸 금액 안내.
   final List<String> paidLines;
@@ -431,7 +422,6 @@ class EventPayNow {
 /// 가등록 이벤트에서 [today](Asia/Seoul 날짜) 기준 회원이 낼 금액과 이미 낸 금액.
 EventPayNow payNowFor(Event event, EventPayment payment, DateTime today) {
   final r = payment.amountAt(event, today);
-  final full = payment.amountFor(event);
   final preregPaid = payment.preregPaidAmount;
   final paidLines = <String>[
     if (preregPaid != null) '가등록금 ${_won(preregPaid)} 입금 확인됨',
@@ -454,36 +444,27 @@ EventPayNow payNowFor(Event event, EventPayment payment, DateTime today) {
         return EventPayNow(
           done: false,
           needsCheck: true,
-          title: '잔금',
+          title: '완등록금',
           paidLines: paidLines,
         );
       }
       return EventPayNow(
         done: false,
         needsCheck: false,
-        title: event.hasPrereg ? '잔금' : '남은 금액',
+        title: event.hasPrereg ? '완등록금' : '남은 금액',
         amount: r.remaining,
         paidLines: paidLines,
-        notes: [
-          if (r.period == 'prereg')
-            '가등록 기간 중 잔금 입금은 관리자가 확인한 뒤 반영됩니다.',
-        ],
       );
     case EventPaymentState.none:
       if (r.expectedAmount <= 0) {
         return const EventPayNow(done: false, needsCheck: true, title: '금액');
       }
       if (r.period == 'prereg') {
-        final discounted = full - event.preregDiscount!;
         return EventPayNow(
           done: false,
           needsCheck: false,
           title: '가등록금',
           amount: r.expectedAmount,
-          notes: [
-            '가등록과 잔금을 한 번에 내려면 ${_won(discounted)}을 입금하세요. 할인이 적용됩니다.',
-            '가등록 종료일 다음 날부터는 전액 ${_won(full)}을 받습니다.',
-          ],
         );
       }
       return EventPayNow(
@@ -491,7 +472,6 @@ EventPayNow payNowFor(Event event, EventPayment payment, DateTime today) {
         needsCheck: false,
         title: '전액',
         amount: r.expectedAmount,
-        notes: const ['가등록 기간이 끝나 가등록 할인 없이 전액을 받습니다.'],
       );
   }
 }

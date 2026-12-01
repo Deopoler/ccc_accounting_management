@@ -61,10 +61,6 @@ class _DepositSettingsPlaceholder extends StatelessWidget {
             ),
           ],
         ),
-        Text(
-          '회계 담당자 휴대폰의 은행 알림을 받아 교재 신청과 이벤트 송금을 자동으로 확인합니다.',
-          style: theme.textTheme.bodySmall,
-        ),
         const SizedBox(height: 16),
         const SkeletonBox(height: 48, radius: 12),
         const SizedBox(height: 12),
@@ -180,8 +176,8 @@ class _DepositSettingsBodyState extends ConsumerState<_DepositSettingsBody> {
         context,
         title: '토큰 재발급',
         message:
-            '새 토큰을 발급하면 기존 토큰은 즉시 사용할 수 없게 됩니다.\n'
-            '회계 담당자 휴대폰의 MacroDroid 설정도 새 토큰으로 바꿔야 합니다.',
+            '기존 토큰은 즉시 사용할 수 없습니다.\n'
+            'MacroDroid 설정도 새 토큰으로 바꿔야 합니다.',
         confirmLabel: '재발급',
         destructive: true,
       );
@@ -240,11 +236,6 @@ class _DepositSettingsBodyState extends ConsumerState<_DepositSettingsBody> {
               ),
             ],
           ),
-          Text(
-            '회계 담당자 휴대폰의 은행 알림을 받아 교재 신청과 이벤트 송금을 자동으로 확인합니다. '
-            '현재 ${bankDisplayName(s.bankCode)} 알림 형식을 지원합니다.',
-            style: theme.textTheme.bodySmall,
-          ),
           const SizedBox(height: 16),
           TextFormField(
             controller: _accountLabel,
@@ -252,9 +243,7 @@ class _DepositSettingsBodyState extends ConsumerState<_DepositSettingsBody> {
             decoration: const InputDecoration(
               labelText: '계좌 별칭',
               hintText: '예) KAIST CCC',
-              helperText:
-                  '은행 알림에 표시되는 모임 계좌 이름입니다. 이 문구가 없는 개인 계좌 알림은 저장하지 않고 무시합니다.',
-              helperMaxLines: 2,
+              helperText: '은행 알림에 표시되는 모임 계좌 이름',
             ),
             validator: (v) =>
                 validateDepositAccountLabel(v, enabled: _enabled),
@@ -340,7 +329,7 @@ class _DepositSettingsBodyState extends ConsumerState<_DepositSettingsBody> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    '새 토큰은 지금 한 번만 표시됩니다. 화면을 닫으면 다시 볼 수 없으니 바로 복사해 주세요.',
+                    '새 토큰은 지금 한 번만 표시됩니다. 바로 복사해 주세요.',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,

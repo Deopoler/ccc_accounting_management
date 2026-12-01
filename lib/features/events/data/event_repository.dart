@@ -119,7 +119,7 @@ class EventRepository {
     'p_payment_type': type.wire,
   }, staleMessage: '송금 상태가 변경되었습니다. 새로고침 후 다시 시도해 주세요.');
 
-  /// 확인을 되돌린다. 완납은 잔금(합산이면 가등록까지), 가등록 입금 상태는 가등록을 해제한다.
+  /// 확인을 되돌린다. 완납은 완등록금(합산이면 가등록까지), 가등록 입금 상태는 가등록을 해제한다.
   Future<void> undoPayment(
     String paymentId, {
     required EventPaymentState expectedState,

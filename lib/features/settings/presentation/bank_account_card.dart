@@ -81,7 +81,7 @@ class BankAccountCard extends ConsumerWidget {
                   Icon(Icons.info_outline, color: theme.colorScheme.outline),
                   const SizedBox(width: 12),
                   const Expanded(
-                    child: Text('송금 계좌가 아직 설정되지 않았습니다. 회계 담당자에게 문의해 주세요.'),
+                    child: Text('송금 계좌가 설정되지 않았습니다.'),
                   ),
                 ],
               );

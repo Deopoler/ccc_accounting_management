@@ -16,7 +16,7 @@ class PendingApprovalPage extends ConsumerWidget {
 
     return AuthCard(
       title: '승인 대기 중',
-      subtitle: '가입 신청이 접수되었습니다. 회계 담당자가 승인하면 서비스를 이용할 수 있습니다.',
+      subtitle: '회계 담당자의 승인을 기다리고 있습니다.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -29,13 +29,6 @@ class PendingApprovalPage extends ConsumerWidget {
                 subtitle: Text('학번 ${p.studentId}'),
               ),
             ),
-          const SizedBox(height: 16),
-          Text(
-            '학번이나 이름을 잘못 입력했다면 회계 담당자에게 알려 주세요.',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
           const SizedBox(height: 24),
           FilledButton.icon(
             onPressed: profile.isLoading

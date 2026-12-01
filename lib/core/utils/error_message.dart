@@ -15,7 +15,7 @@ String errorMessage(Object error) {
     _
         when error.toString().contains('Failed to fetch') ||
             error.toString().contains('SocketException') =>
-      '서버에 연결할 수 없습니다. 네트워크 상태를 확인해 주세요.',
+      '서버에 연결할 수 없습니다. 네트워크를 확인해 주세요.',
     _ => '알 수 없는 오류가 발생했습니다.\n$error',
   };
 }
@@ -51,8 +51,9 @@ String _authMessage(String message) {
   return message;
 }
 
-String _postgrestMessage(String message, String? code) {
-  // 서버 함수에서 raise exception 으로 던진 한국어 메시지는 그대로 보여준다.
+String _postgrestMessage(String rawMessage, String? code) {
+  // 서버 함수에서 raise exception 으로 던진 한국어 메시지는 그대로 보여준다. 용어만 화면 표기에 맞춘다.
+  final message = rawMessage.replaceAll('잔금', '완등록금');
   if (code == 'P0001') return message;
   return switch (code) {
     '42501' => '권한이 없습니다.',

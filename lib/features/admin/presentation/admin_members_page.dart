@@ -102,8 +102,7 @@ class _AdminMembersPageState extends ConsumerState<AdminMembersPage> {
       context,
       title: '가입 거절',
       message:
-          '${m.name}(${m.studentId})의 가입 신청을 거절하고 계정을 삭제합니다. '
-          '본인이 다시 가입할 수 있습니다.',
+          '${m.name}(${m.studentId})의 가입 신청을 거절하고 계정을 삭제합니다.',
       confirmLabel: '거절',
       destructive: true,
     );
@@ -118,9 +117,7 @@ class _AdminMembersPageState extends ConsumerState<AdminMembersPage> {
       context,
       title: '비밀번호 초기화',
       message:
-          '${m.name}(${m.studentId})의 비밀번호를 기본 비밀번호로 초기화합니다. '
-          '다음 로그인 때 새 비밀번호로 변경해야 합니다. '
-          '기본 비밀번호는 회원에게 직접 알려 주세요.',
+          '${m.name}(${m.studentId})의 비밀번호를 기본 비밀번호로 초기화합니다.',
       confirmLabel: '초기화',
       destructive: true,
     );
@@ -137,8 +134,8 @@ class _AdminMembersPageState extends ConsumerState<AdminMembersPage> {
       context,
       title: toCentral ? '총괄 관리자 지정' : '총괄 관리자 해제',
       message: toCentral
-          ? '${m.name}(${m.studentId})에게 총괄 관리자 권한을 줍니다. 모든 캠퍼스의 회계 데이터를 보고 수정하고, 캠퍼스를 추가할 수 있게 됩니다.'
-          : '${m.name}(${m.studentId})의 총괄 관리자 권한을 해제합니다. 캠퍼스 관리자로 남습니다.',
+          ? '${m.name}(${m.studentId})에게 총괄 관리자 권한을 줍니다. 모든 캠퍼스의 데이터를 수정할 수 있게 됩니다.'
+          : '${m.name}(${m.studentId})의 총괄 관리자 권한을 해제합니다.',
       confirmLabel: toCentral ? '지정' : '해제',
       destructive: !toCentral,
     );
@@ -180,8 +177,7 @@ class _AdminMembersPageState extends ConsumerState<AdminMembersPage> {
       title: '회원 삭제 (비활성화)',
       message:
           '${m.name}(${m.studentId}) 계정을 비활성화합니다.\n'
-          '더 이상 로그인할 수 없고 회원 목록에서 숨겨지며, '
-          '기존 교재 신청과 이벤트 송금 기록은 그대로 유지됩니다.',
+          '로그인할 수 없고 회원 목록에서 숨겨집니다.',
       confirmLabel: '비활성화',
       destructive: true,
     );
@@ -196,8 +192,7 @@ class _AdminMembersPageState extends ConsumerState<AdminMembersPage> {
       context,
       title: '회원 복구',
       message:
-          '${m.name}(${m.studentId}) 계정을 다시 활성화합니다. '
-          '다시 로그인하고 서비스를 이용할 수 있게 됩니다.',
+          '${m.name}(${m.studentId}) 계정을 다시 활성화합니다.',
       confirmLabel: '복구',
     );
     if (!ok) return;
@@ -439,7 +434,7 @@ class _DeactivatedSection extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
         title: Text('비활성 회원 ${deactivated.length}명'),
-        subtitle: const Text('로그인할 수 없고 회원 목록에서 숨겨진 계정입니다.'),
+        subtitle: const Text('로그인할 수 없는 계정'),
         children: [
           for (final m in deactivated) ...[
             const Divider(height: 1),
@@ -507,13 +502,8 @@ class _PendingSection extends StatelessWidget {
                     ),
             ),
             if (pending.isEmpty)
-              Text('승인을 기다리는 가입 신청이 없습니다.', style: theme.textTheme.bodyMedium)
+              Text('가입 신청이 없습니다.', style: theme.textTheme.bodyMedium)
             else ...[
-              Text(
-                '학번과 이름이 실제 회원과 일치하는지 확인한 뒤 승인해 주세요. '
-                '승인한 회원은 신규 가입자 자동 추가가 켜진 이벤트에만 송금 대상으로 들어갑니다. 다른 이벤트에는 이벤트 관리에서 직접 넣어 주세요.',
-                style: theme.textTheme.bodySmall,
-              ),
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 controlAffinity: ListTileControlAffinity.leading,

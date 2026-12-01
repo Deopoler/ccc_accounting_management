@@ -562,7 +562,7 @@ class _RoundBanner extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${round.deadlineLabel}에 마감됩니다. 마감 전까지 수정·취소할 수 있습니다.',
+                    '${round.deadlineLabel} 마감',
                     style: TextStyle(fontSize: 13, color: c.textSecondary),
                   ),
                 ],

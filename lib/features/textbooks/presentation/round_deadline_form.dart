@@ -121,12 +121,6 @@ class _RoundDeadlineFormState extends ConsumerState<RoundDeadlineForm> {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (widget.showHeader) const SectionTitle('교재 신청 마감'),
-          Text(
-            '마감 일시가 지나면 다음 회차가 시작됩니다. '
-            '다음 회차부터는 같은 요일 · 시각에 1주일 간격으로 마감됩니다.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          const SizedBox(height: 16),
           AsyncValueView(
             value: activeCampusId == null
                 ? const AsyncLoading<OrderRound?>()

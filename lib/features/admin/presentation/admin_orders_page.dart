@@ -156,7 +156,7 @@ class _AdminOrdersPageState extends ConsumerState<AdminOrdersPage> {
             freshOrder.isAutoConfirmed || freshOrder.confirmedDepositId != null;
         final depositNote =
             freshOrder.status == OrderStatus.paid && hasLinkedDeposit
-            ? '\n연결된 입금 내역의 입금 연결 해제가 함께 처리됩니다.'
+            ? '\n연결된 입금도 해제됩니다.'
             : '';
         final title = status == OrderStatus.cancelled ? '신청 취소' : '입금확인 해제';
         final confirmLabel = status == OrderStatus.cancelled
@@ -365,7 +365,7 @@ class _AdminOrdersPageState extends ConsumerState<AdminOrdersPage> {
           final linked = targets
               .where((o) => o.isAutoConfirmed || o.confirmedDepositId != null)
               .length;
-          return linked == 0 ? '' : '\n연결된 입금 $linked건의 입금 연결 해제가 함께 처리됩니다.';
+          return linked == 0 ? '' : '\n연결된 입금 $linked건도 해제됩니다.';
         }(),
         (OrderBulkField.shipped, false) => () {
           final lost = targets.where((o) => o.receivedAt != null).length;

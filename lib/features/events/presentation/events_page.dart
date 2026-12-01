@@ -97,7 +97,7 @@ class EventsPage extends ConsumerWidget {
         children: [
           if (unpaidCount > 0) ...[
             Text(
-              '미납 이벤트 $unpaidCount건 · 이벤트마다 안내된 금액과 입금자명으로 따로 송금해 주세요.',
+              '미납 이벤트 $unpaidCount건',
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: context.colors.textSecondary,
               ),

@@ -29,7 +29,7 @@ class AdminEventsPage extends ConsumerWidget {
         ..invalidate(eventsProvider)
         ..invalidate(eventSummariesProvider);
       if (context.mounted) {
-        showSnack(context, '이벤트를 만들었습니다. 송금 대상을 추가해 주세요.');
+        showSnack(context, '이벤트를 만들었습니다.');
         context.go(AppRoutes.adminEventDetail(id));
       }
     } catch (e) {
@@ -374,13 +374,6 @@ class _EventFormDialogState extends State<_EventFormDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (creating) ...[
-                    Text(
-                      '만든 뒤 이벤트 화면에서 송금 대상을 추가합니다.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 16),
-                  ],
                   TextFormField(
                     controller: _title,
                     decoration: const InputDecoration(labelText: '이벤트명'),
@@ -436,9 +429,6 @@ class _EventFormDialogState extends State<_EventFormDialog> {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('가등록 받기'),
-                    subtitle: const Text(
-                      '가등록금을 먼저 받고, 가등록 종료일 이후에 잔금을 받습니다. 가등록하지 않은 회원은 전액을 냅니다.',
-                    ),
                     value: _preregOn,
                     onChanged: (v) => setState(() => _preregOn = v),
                   ),
@@ -462,8 +452,6 @@ class _EventFormDialogState extends State<_EventFormDialog> {
                       decoration: InputDecoration(
                         labelText: '가등록 할인액',
                         suffixText: '원',
-                        helperText: '가등록한 회원의 합계에서 빼는 금액입니다. 없으면 0을 입력합니다.',
-                        helperMaxLines: 2,
                         errorText: errors.discount,
                         errorMaxLines: 3,
                       ),
@@ -475,8 +463,6 @@ class _EventFormDialogState extends State<_EventFormDialog> {
                     InputDecorator(
                       decoration: InputDecoration(
                         labelText: '가등록 종료일',
-                        helperText: '이 날까지 입금한 가등록금을 가등록으로 봅니다. 다음 날부터 완등록 기간입니다.',
-                        helperMaxLines: 2,
                         errorText: errors.endDate,
                         errorMaxLines: 3,
                       ),
@@ -516,8 +502,8 @@ class _EventFormDialogState extends State<_EventFormDialog> {
                       hintText: '예) {이름}순여행',
                       helperText:
                           '${depositNamePlaceholders.join(', ')} 사용 가능 · 비우면 회원 이름\n'
-                          '미리보기: 홍길동 → ${renderDepositName(_depositName.text, name: '홍길동', studentId: '20240001')}',
-                      helperMaxLines: 4,
+                          '예: 홍길동 → ${renderDepositName(_depositName.text, name: '홍길동', studentId: '20240001')}',
+                      helperMaxLines: 3,
                     ),
                     onChanged: (_) => setState(() {}),
                     validator: (v) => (v?.trim().length ?? 0) > 50
@@ -535,9 +521,6 @@ class _EventFormDialogState extends State<_EventFormDialog> {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('새로 가입한 회원을 송금 대상에 자동 추가'),
-                    subtitle: const Text(
-                      '마감일까지 가입이 승인된 같은 캠퍼스 회원을 넣습니다. 이미 가입한 회원은 넣지 않습니다.',
-                    ),
                     value: _autoEnroll,
                     onChanged: (v) => setState(() => _autoEnroll = v),
                   ),

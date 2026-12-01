@@ -138,7 +138,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
               ),
               const SizedBox(height: 16),
               Text(
-                '비밀번호를 잊었다면 회계 담당자에게 초기화를 요청하세요.',
+                '비밀번호 분실은 회계 담당자에게 문의하세요.',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,

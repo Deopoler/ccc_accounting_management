@@ -132,7 +132,7 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
       title: '입금 확인 취소',
       message:
           '$who$amountText의 입금 확인을 취소할까요?\n'
-          '연결된 교재 신청이나 이벤트 송금이 미납 상태로 돌아갑니다.',
+          '연결된 대상이 미납으로 돌아갑니다.',
       confirmLabel: '확인 취소',
       destructive: true,
     );
@@ -153,8 +153,7 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
       context,
       title: '중복 아님 확인',
       message:
-          '$who$amountText 입금을 중복이 아닌 별도 입금으로 표시할까요?\n'
-          '확인 후 다시 매칭을 실행하면 자동 확인될 수 있습니다.',
+          '$who$amountText 입금을 중복이 아닌 별도 입금으로 표시할까요?',
       confirmLabel: '중복 아님',
     );
     if (!ok || !mounted) return;
@@ -163,7 +162,7 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
       () => ref
           .read(depositRepositoryProvider)
           .clearPossibleDuplicate(deposit.id),
-      successMessage: '중복 의심 표시를 해제했습니다. 필요하면 다시 매칭을 눌러 주세요.',
+      successMessage: '중복 의심 표시를 해제했습니다.',
     );
   }
 
@@ -212,9 +211,9 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
       final message = switch (next) {
         DepositStatus.autoMatched => '다시 해석해 자동 확인했습니다.',
         DepositStatus.unmatched ||
-        DepositStatus.ambiguous => '해석에 성공했습니다. 검토 목록에서 대상을 연결해 주세요.',
+        DepositStatus.ambiguous => '해석에 성공했습니다.',
         DepositStatus.ignored => '입금 알림이 아니어서 무시 처리했습니다.',
-        _ => '여전히 해석하지 못했습니다. 파서 수정 후 다시 시도해 주세요.',
+        _ => '여전히 해석하지 못했습니다.',
       };
       showSnack(context, message);
     } catch (e) {
@@ -287,7 +286,7 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
           title: '금액 불일치 확인',
           message:
               '입금 금액(${formatWon(deposit.amount!)})이 $type 기대 금액(${formatWon(quote.expectedAmount)})과 다릅니다.\n'
-              '연결하면 서버가 정한 유형($type)으로 입금액 ${formatWon(deposit.amount!)}을 기록합니다. 그래도 연결할까요?',
+              '입금액 ${formatWon(deposit.amount!)}을 $type으로 기록합니다. 그래도 연결할까요?',
           confirmLabel: '금액 달라도 연결',
         );
         if (!ok || !mounted) return;
@@ -456,9 +455,7 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
             if (isEmptyCampus)
               EmptyView(
                 icon: Icons.account_balance_wallet_outlined,
-                message:
-                    '수집된 입금 내역이 아직 없습니다.\n'
-                    '자동 입금 설정에서 자동 입금 확인을 켜고 알림 전달을 연결해 주세요.',
+                message: '수집된 입금 내역이 없습니다.',
                 action: OutlinedButton(
                   onPressed: _openDepositSettingsDialog,
                   child: const Text('자동 입금 설정'),
@@ -843,7 +840,7 @@ class _DepositCard extends StatelessWidget {
                         ],
                       )
                     : Text(
-                        '원문 보관 기간(14일)이 지나 내용이 삭제되었습니다.',
+                        '원문 삭제됨 (14일 경과)',
                         style: TextStyle(fontSize: 13, color: c.textTertiary),
                       ),
               ),
@@ -1337,7 +1334,7 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
                             child: Text(
                               '기록 예정: ${payTypeLabel(selectedQuote.payableType)} '
                               '${formatWon(selectedQuote.expectedAmount)}'
-                              '${d.amount != null && d.amount != selectedQuote.expectedAmount ? ' · 입금액 ${formatWon(d.amount!)}과 다름 (연결할 때 한 번 더 확인)' : ''}',
+                              '${d.amount != null && d.amount != selectedQuote.expectedAmount ? ' · 입금액 ${formatWon(d.amount!)}과 다름' : ''}',
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,

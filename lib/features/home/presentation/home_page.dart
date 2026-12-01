@@ -324,7 +324,7 @@ class _ReceiptNotice extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '배송된 교재 ${orders.length}건 · 받으셨다면 수령 확인해 주세요',
+                  '배송된 교재 ${orders.length}건 · 수령 확인 필요',
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
                     color: c.primary,

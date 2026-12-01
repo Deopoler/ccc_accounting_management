@@ -97,12 +97,12 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
       ).wait;
       if (!mounted) return;
       if (freshEvent == null || fresh == null) {
-        showSnack(context, '대상을 찾을 수 없습니다. 목록을 새로 불러옵니다.');
+        showSnack(context, '대상을 찾을 수 없습니다.');
         _refreshLists();
         return;
       }
       if (fresh.paymentState != action.expectedState) {
-        showSnack(context, '송금 상태가 바뀌었습니다. 새로 불러온 값으로 다시 확인해 주세요.');
+        showSnack(context, '송금 상태가 바뀌었습니다. 다시 확인해 주세요.');
         _refreshLists();
         return;
       }
@@ -601,7 +601,7 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
           else if (all.isEmpty)
             EmptyView(
               icon: Icons.group_add_outlined,
-              message: '아직 송금 대상이 없습니다.\n대상 추가에서 회원을 선택해 주세요.',
+              message: '송금 대상이 없습니다.',
               action: FilledButton.icon(
                 onPressed: () => _addTargets(all),
                 icon: const Icon(Icons.person_add_alt),
@@ -1011,8 +1011,8 @@ class _AmountDialogState extends State<_AmountDialog> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    '${m?.name ?? '-'}(${m?.studentId ?? '-'})에게만 적용됩니다. '
-                    '기본 금액: ${formatWon(widget.event.amount)}',
+                    '${m?.name ?? '-'}(${m?.studentId ?? '-'}) · '
+                    '기본 금액 ${formatWon(widget.event.amount)}',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 16),

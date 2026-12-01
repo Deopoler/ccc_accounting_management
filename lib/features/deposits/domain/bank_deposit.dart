@@ -399,43 +399,43 @@ String bankDisplayName(String bankCode) => switch (bankCode) {
 
 String depositReasonLabel(String? reason, {DepositStatus? status}) {
   return switch (reason) {
-    'exact_event' => '이벤트 입금자명과 금액이 일치했습니다.',
-    'prefix_event' => '잘린 이벤트 입금자명(앞부분)과 금액이 일치했습니다.',
-    'exact_textbook_single' => '교재 신청 1건과 이름 · 금액이 일치했습니다.',
-    'prefix_textbook_single' => '잘린 입금자명과 교재 신청 1건이 일치했습니다.',
-    'exact_textbook_round_sum' => '같은 회차 교재 신청 합계와 일치했습니다.',
-    'prefix_textbook_round_sum' => '잘린 입금자명과 같은 회차 교재 합계가 일치했습니다.',
-    'no_candidate' => '일치하는 미납 교재 신청이나 이벤트가 없습니다.',
-    'exact_event_prereg' => '가등록 기간에 이벤트 입금자명과 가등록금이 일치했습니다.',
-    'prefix_event_prereg' => '가등록 기간에 잘린 이벤트 입금자명과 가등록금이 일치했습니다.',
+    'exact_event' => '이벤트 입금자명과 금액 일치',
+    'prefix_event' => '잘린 입금자명과 금액 일치',
+    'exact_textbook_single' => '교재 신청 1건과 이름 · 금액 일치',
+    'prefix_textbook_single' => '잘린 입금자명과 교재 1건 일치',
+    'exact_textbook_round_sum' => '같은 회차 교재 합계 일치',
+    'prefix_textbook_round_sum' => '잘린 입금자명과 회차 합계 일치',
+    'no_candidate' => '일치하는 미납 대상 없음',
+    'exact_event_prereg' => '가등록 기간 · 가등록금 일치',
+    'prefix_event_prereg' => '가등록 기간 · 잘린 입금자명과 가등록금 일치',
     'exact_event_prereg_and_balance' =>
-      '가등록 기간에 이벤트 입금자명과 할인 적용 합계가 일치해 가등록과 잔금을 함께 확인했습니다.',
+      '가등록 기간 · 가등록+완등록금 합계 일치',
     'prefix_event_prereg_and_balance' =>
-      '가등록 기간에 잘린 이벤트 입금자명과 할인 적용 합계가 일치해 가등록과 잔금을 함께 확인했습니다.',
-    'exact_event_balance' => '가등록자의 잔금과 이벤트 입금자명이 일치했습니다.',
-    'prefix_event_balance' => '가등록자의 잔금과 잘린 이벤트 입금자명이 일치했습니다.',
-    'exact_event_full' => '완등록 기간에 이벤트 입금자명과 전액이 일치했습니다.',
-    'prefix_event_full' => '완등록 기간에 잘린 이벤트 입금자명과 전액이 일치했습니다.',
+      '가등록 기간 · 잘린 입금자명과 합계 일치',
+    'exact_event_balance' => '가등록자 · 완등록금 일치',
+    'prefix_event_balance' => '가등록자 · 잘린 입금자명과 완등록금 일치',
+    'exact_event_full' => '완등록 기간 · 전액 일치',
+    'prefix_event_full' => '완등록 기간 · 잘린 입금자명과 전액 일치',
     'period_boundary' =>
-      '입금 시각과 알림 수신 시각이 가등록 종료일을 사이에 두고 있어 자동 확인하지 않았습니다. 직접 대상을 연결해 주세요.',
+      '가등록 종료일 경계 입금이라 수동 연결이 필요합니다.',
     'period_unknown' =>
-      '알림에 입금 시각이 없어 가등록 기간인지 알 수 없습니다. 직접 대상을 연결해 주세요.',
-    'multiple_candidates' => '이름과 금액이 같은 미납 후보가 여러 건입니다.',
-    'cross_type_conflict' => '교재 신청과 이벤트 모두 일치해 자동 확인하지 않았습니다.',
-    'same_name_members' => '같은 이름의 회원이 여러 명 있어 확인이 필요합니다.',
-    'possible_duplicate' => '60초 안에 같은 내용의 입금 알림이 있어 중복 여부를 확인해야 합니다.',
-    'duplicate_cleared' => '관리자가 중복 아님으로 확인했습니다.',
-    'match_error' => '자동 매칭 중 오류가 발생해 수동 확인이 필요합니다.',
-    'masked_depositor' => '입금자 이름이 가려져 있어 자동 확인하지 않았습니다. 직접 대상을 연결해 주세요.',
-    'empty_depositor_name' => '입금자명이 비어 있어 자동 확인하지 않았습니다.',
-    'manual_link_event' => '관리자가 이벤트 송금과 연결했습니다.',
-    'manual_link_orders' => '관리자가 교재 신청과 연결했습니다.',
-    'no_amount' => '알림에서 입금 금액을 찾지 못했습니다.',
-    'multiple_amounts' => '알림에 금액이 여러 개 있어 구분하지 못했습니다.',
+      '입금 시각이 없어 수동 연결이 필요합니다.',
+    'multiple_candidates' => '같은 이름 · 금액의 후보가 여러 건입니다.',
+    'cross_type_conflict' => '교재와 이벤트 후보가 모두 있습니다.',
+    'same_name_members' => '같은 이름의 회원이 여러 명입니다.',
+    'possible_duplicate' => '60초 안에 같은 알림이 있어 중복 확인이 필요합니다.',
+    'duplicate_cleared' => '중복 아님으로 확인됨',
+    'match_error' => '자동 매칭 오류, 수동 확인이 필요합니다.',
+    'masked_depositor' => '입금자명이 가려져 수동 연결이 필요합니다.',
+    'empty_depositor_name' => '입금자명이 비어 있습니다.',
+    'manual_link_event' => '이벤트 송금과 연결됨',
+    'manual_link_orders' => '교재 신청과 연결됨',
+    'no_amount' => '입금 금액을 찾지 못했습니다.',
+    'multiple_amounts' => '알림에 금액이 여러 개입니다.',
     'invalid_amount' => '금액 형식이 올바르지 않습니다.',
-    'no_depositor' => '알림에서 입금자명을 찾지 못했습니다.',
+    'no_depositor' => '입금자명을 찾지 못했습니다.',
     'parse_failed' => '알림 형식을 해석하지 못했습니다.',
-    'raw_expired' => '원문 보관 기간(14일)이 지나 내용이 삭제되었습니다.',
+    'raw_expired' => '원문 삭제됨 (14일 경과)',
     'unsupported_bank' => '지원하지 않는 은행 형식입니다.',
     'no_account_label' ||
     'config_missing_label' ||
@@ -445,8 +445,8 @@ String depositReasonLabel(String? reason, {DepositStatus? status}) {
     'empty' ||
     'ignored' => ignoredReasonLabel(reason),
     null || '' => switch (status) {
-      DepositStatus.undone => '관리자가 입금 확인을 취소했습니다.',
-      DepositStatus.ignored => '관리자가 무시 처리했습니다.',
+      DepositStatus.undone => '입금 확인 취소됨',
+      DepositStatus.ignored => '무시 처리됨',
       DepositStatus.unparsed => '알림 형식을 해석하지 못했습니다.',
       _ => '',
     },
@@ -498,7 +498,7 @@ String? validateDepositAccountLabel(String? value, {required bool enabled}) {
     return '계좌 별칭은 공백 제외 4자 이상 입력해 주세요.';
   }
   if (_genericAccountLabels.contains(norm)) {
-    return '너무 일반적인 계좌 별칭은 사용할 수 없습니다. 캠퍼스 이름이 들어가게 입력해 주세요.';
+    return '너무 일반적인 별칭입니다. 캠퍼스 이름을 넣어 주세요.';
   }
   return null;
 }

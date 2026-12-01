@@ -88,7 +88,7 @@ void main() {
     test('유효한 값은 오류가 없다', () {
       expect(check().hasAny, isFalse);
       expect(check(discount: 0).hasAny, isFalse);
-      expect(check(prereg: 89999).hasAny, isFalse); // 잔금 1원
+      expect(check(prereg: 89999).hasAny, isFalse); // 완등록금 1원
     });
 
     test('할인은 0 이상 금액 미만', () {
@@ -96,10 +96,10 @@ void main() {
       expect(check(discount: null).discount, contains('할인액'));
     });
 
-    test('가등록금은 0보다 크고 할인 적용 금액보다 작아야 한다 (잔금이 남아야 한다)', () {
+    test('가등록금은 0보다 크고 할인 적용 금액보다 작아야 한다 (잔여 완등록금이 있어야 한다)', () {
       expect(check(prereg: 0).preregAmount, contains('0원보다'));
       expect(check(prereg: null).preregAmount, contains('입력'));
-      expect(check(prereg: 90000).preregAmount, contains('잔금이 남아야'));
+      expect(check(prereg: 90000).preregAmount, contains('할인 적용 금액(90,000원)보다 작아야'));
       expect(check(prereg: 95000).preregAmount, contains('90,000원'));
     });
 
@@ -136,7 +136,7 @@ void main() {
 
     test('미리보기: 가등록자 합계와 비가등록자 전액, 잘못된 입력은 null', () {
       final p = previewPrereg(amount: 100000, preregAmount: 30000, discount: 10000)!;
-      expect(p.preregLine, '가등록자: 가등록 30,000원 + 잔금 60,000원 = 합계 90,000원');
+      expect(p.preregLine, '가등록자: 가등록 30,000원 + 완등록금 60,000원 = 합계 90,000원');
       expect(p.fullLine, '비가등록자: 전액 100,000원');
       expect(previewPrereg(amount: 100000, preregAmount: 90000, discount: 10000), isNull);
       expect(previewPrereg(amount: 100000, preregAmount: null, discount: 0), isNull);
@@ -209,14 +209,14 @@ void main() {
     test('미등록: 가등록 확인, 한 번에, 전액', () {
       expect(labels(_payment('1', EventPaymentState.none)), [
         '가등록 확인',
-        '가등록+잔금 한 번에',
+        '가등록+완등록금 한 번에',
         '전액 완납 (할인 없음)',
       ]);
     });
 
-    test('가등록: 잔금 확인, 가등록 해제', () {
+    test('가등록: 완등록금 확인, 가등록 해제', () {
       expect(labels(_payment('1', EventPaymentState.preregPaid)), [
-        '잔금 확인',
+        '완등록금 확인',
         '가등록 해제',
       ]);
     });
@@ -234,7 +234,7 @@ void main() {
       final specs = actionsFor(_event(), low);
       expect(specs.where((a) => !a.enabled).map((a) => a.label), [
         '가등록 확인',
-        '가등록+잔금 한 번에',
+        '가등록+완등록금 한 번에',
       ]);
       expect(specs.first.disabledReason, contains('개인 금액'));
       expect(specs.last.enabled, isTrue);
@@ -247,17 +247,17 @@ void main() {
       ]);
     });
 
-    test('확인 문구: 기록될 금액, 잔금 먼저 취소 규칙, 합산 해제 범위', () {
+    test('확인 문구: 기록될 금액, 완등록금 먼저 취소 규칙, 합산 해제 범위', () {
       final e = _event();
       final balance = _payment('1', EventPaymentState.fullPaid, paid: 90000);
       final undo = actionsFor(e, balance).single;
       final text = confirmTextFor(e, balance, undo);
-      expect(text.message, contains('잔금'));
-      expect(text.message, contains('잔금을 먼저 취소'));
+      expect(text.message, contains('완등록금'));
+      expect(text.message, contains('완등록금을 먼저 취소'));
 
       final whole = _payment('2', EventPaymentState.fullPaid, whole: true, paid: 90000);
       final wholeText = confirmTextFor(e, whole, actionsFor(e, whole).single);
-      expect(wholeText.message, contains('가등록과 완등록이 모두 풀리고'));
+      expect(wholeText.message, contains('가등록과 완등록이 모두 해제'));
 
       final none = _payment('3', EventPaymentState.none);
       final confirmWhole = actionsFor(e, none).firstWhere(
@@ -303,7 +303,7 @@ void main() {
       });
     }
 
-    test('가등록 기간 미등록: 가등록금, 한 번에 내는 금액, 전액 안내', () {
+    test('가등록 기간 미등록: 가등록금만 보여준다', () {
       final now = payNowFor(
         _event(),
         _payment('1', EventPaymentState.none),
@@ -311,16 +311,14 @@ void main() {
       );
       expect(now.title, '가등록금');
       expect(now.amount, 30000);
-      expect(now.notes.join(' '), contains('90,000원'));
-      expect(now.notes.join(' '), contains('전액 100,000원'));
     });
 
-    test('종료일 다음 날 미등록은 전액, 가등록자는 잔금과 이미 낸 금액', () {
+    test('종료일 다음 날 미등록은 전액, 가등록자는 완등록금과 이미 낸 금액', () {
       final e = _event();
       final none = payNowFor(e, _payment('1', EventPaymentState.none), DateTime(2026, 10, 3));
       expect((none.title, none.amount), ('전액', 100000));
       final prereg = payNowFor(e, _payment('1', EventPaymentState.preregPaid), DateTime(2026, 10, 3));
-      expect((prereg.title, prereg.amount), ('잔금', 60000));
+      expect((prereg.title, prereg.amount), ('완등록금', 60000));
       expect(prereg.paidLines, ['가등록금 30,000원 입금 확인됨']);
     });
 
@@ -359,7 +357,7 @@ void main() {
       expect(find.textContaining('가등록 종료 2026.10.02'), findsOneWidget);
 
       await pump(_payment('1', EventPaymentState.preregPaid), DateTime(2026, 10, 3));
-      expect(find.text('지금 낼 금액 · 잔금'), findsOneWidget);
+      expect(find.text('지금 낼 금액 · 완등록금'), findsOneWidget);
       expect(find.text('60,000원'), findsOneWidget);
       expect(find.text('가등록금 30,000원 입금 확인됨'), findsOneWidget);
 
@@ -410,12 +408,12 @@ void main() {
 
     test('유형 이름과 새 사유 라벨', () {
       expect(payTypeLabel('prereg'), '가등록');
-      expect(payTypeLabel('balance'), '잔금');
+      expect(payTypeLabel('balance'), '완등록금');
       expect(payTypeLabel('full'), '완납');
-      expect(payTypeLabel('prereg_and_balance'), '가등록+잔금');
+      expect(payTypeLabel('prereg_and_balance'), '가등록+완등록금');
       expect(depositReasonLabel('period_unknown'), contains('입금 시각이 없어'));
       expect(depositReasonLabel('period_boundary'), contains('가등록 종료일'));
-      expect(depositReasonLabel('exact_event_prereg_and_balance'), contains('함께 확인'));
+      expect(depositReasonLabel('exact_event_prereg_and_balance'), contains('합계 일치'));
     });
   });
 
@@ -465,7 +463,7 @@ void main() {
       await tester.enterText(find.widgetWithText(TextFormField, '가등록금'), '30000');
       await tester.enterText(find.widgetWithText(TextFormField, '가등록 할인액'), '10000');
       await tester.pump();
-      expect(find.text('가등록자: 가등록 30,000원 + 잔금 60,000원 = 합계 90,000원'), findsOneWidget);
+      expect(find.text('가등록자: 가등록 30,000원 + 완등록금 60,000원 = 합계 90,000원'), findsOneWidget);
       expect(find.text('비가등록자: 전액 100,000원'), findsOneWidget);
     });
 
@@ -480,7 +478,7 @@ void main() {
       await tester.tap(find.text('저장'));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('잔금이 남아야 합니다'), findsOneWidget);
+      expect(find.textContaining('보다 작아야 합니다'), findsOneWidget);
       expect(find.text('가등록을 받으려면 마감일이 필요합니다.'), findsOneWidget);
       expect(find.text('가등록 종료일을 선택해 주세요.'), findsOneWidget);
       expect(find.byType(AlertDialog), findsOneWidget);
@@ -591,8 +589,8 @@ void main() {
       expect(find.text('가등록'), findsWidgets);
       expect(find.text('완등록'), findsWidgets);
       expect(find.widgetWithText(FilledButton, '가등록 확인'), findsOneWidget);
-      expect(find.widgetWithText(FilledButton, '가등록+잔금 한 번에'), findsOneWidget);
-      expect(find.widgetWithText(FilledButton, '잔금 확인'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '가등록+완등록금 한 번에'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '완등록금 확인'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, '가등록 해제'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, '완납 해제'), findsOneWidget);
       expect(find.textContaining('가등록 입금 2명'), findsOneWidget);
@@ -635,7 +633,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '가등록 확인'));
       await tester.pump();
 
-      for (final label in ['가등록 확인', '가등록+잔금 한 번에', '전액 완납 (할인 없음)']) {
+      for (final label in ['가등록 확인', '가등록+완등록금 한 번에', '전액 완납 (할인 없음)']) {
         expect(
           tester.widget<FilledButton>(find.widgetWithText(FilledButton, label)).onPressed,
           isNull,
@@ -668,7 +666,7 @@ void main() {
       await pump(tester, repo);
       await tester.pumpAndSettle();
 
-      final whole = find.widgetWithText(FilledButton, '가등록+잔금 한 번에');
+      final whole = find.widgetWithText(FilledButton, '가등록+완등록금 한 번에');
       await tester.ensureVisible(whole);
       await tester.pumpAndSettle();
       await tester.tap(whole);
@@ -676,14 +674,14 @@ void main() {
       expect(find.textContaining('90,000원'), findsWidgets);
       await tester.tap(find.descendant(
         of: find.byType(AlertDialog),
-        matching: find.widgetWithText(FilledButton, '가등록+잔금 한 번에'),
+        matching: find.widgetWithText(FilledButton, '가등록+완등록금 한 번에'),
       ));
       await tester.pumpAndSettle();
       expect(repo.calls, ['confirm 1 none prereg_and_balance']);
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('해제 확인 문구에 잔금 먼저 취소 규칙이 나온다', (tester) async {
+    testWidgets('해제 확인 문구에 완등록금 먼저 취소 규칙이 나온다', (tester) async {
       final repo = _Repo(_event(), [
         _payment('1', EventPaymentState.fullPaid, paid: 90000),
       ]);
@@ -695,7 +693,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(undo);
       await tester.pumpAndSettle();
-      expect(find.textContaining('잔금을 먼저 취소'), findsOneWidget);
+      expect(find.textContaining('완등록금을 먼저 취소'), findsOneWidget);
       await tester.tap(find.widgetWithText(TextButton, '취소'));
       await tester.pumpAndSettle();
       expect(repo.calls, isEmpty);

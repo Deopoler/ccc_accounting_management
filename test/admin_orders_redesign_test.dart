@@ -812,7 +812,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(AlertDialog),
-          matching: find.textContaining('입금 연결 해제'),
+          matching: find.textContaining('연결된 입금'),
         ),
         findsOneWidget,
       );
@@ -1106,7 +1106,7 @@ void main() {
       await tester.tap(find.text('입금확인 해제').last);
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsOneWidget);
-      expect(find.textContaining('입금 연결 해제'), findsNothing);
+      expect(find.textContaining('연결된 입금'), findsNothing);
 
       repo1.orders = [
         _makeOrder(

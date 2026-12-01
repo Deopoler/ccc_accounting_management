@@ -39,8 +39,8 @@ class SplashPage extends ConsumerWidget {
                       ? Icons.block_outlined
                       : Icons.person_off_outlined,
                   message: p != null && p.isDeactivated
-                      ? '비활성화된 계정입니다.\n회계 담당자에게 문의해 주세요.'
-                      : '회원 정보가 등록되지 않은 계정입니다.\n회계 담당자에게 문의해 주세요.',
+                      ? '비활성화된 계정입니다.\n담당자에게 문의해 주세요.'
+                      : '회원 정보가 없는 계정입니다.\n담당자에게 문의해 주세요.',
                   action: signOut,
                 ),
         ),

@@ -98,7 +98,7 @@ class EventPaymentsNotifier extends AsyncNotifier<List<EventPayment>> {
     ref.invalidateSelf();
   }
 
-  /// 가등록 / 잔금 / 완납 / 합산 확인. 화면에서 상태를 추측하지 않고 서버 값을 다시 받는다.
+  /// 가등록 / 완등록금 / 완납 / 합산 확인. 화면에서 상태를 추측하지 않고 서버 값을 다시 받는다.
   Future<void> confirm(
     String paymentId, {
     required EventPaymentState expectedState,

@@ -404,7 +404,7 @@ void main() {
       expect(dep.candidates.first.isEvent, isFalse);
       expect(dep.candidates.last.eventPaymentId, 'ep1');
       expect(dep.candidates.last.isEvent, isTrue);
-      expect(dep.reasonLabel, '이름과 금액이 같은 미납 후보가 여러 건입니다.');
+      expect(dep.reasonLabel, '같은 이름 · 금액의 후보가 여러 건입니다.');
     });
 
     test('DepositFilter 는 검토 필요(unmatched+ambiguous+unparsed)와 각 상태를 분류한다', () {
@@ -447,11 +447,11 @@ void main() {
       expect(ignoredReasonLabel('ad'), '광고 · 혜택 알림');
       expect(
         depositReasonLabel('possible_duplicate'),
-        '60초 안에 같은 내용의 입금 알림이 있어 중복 여부를 확인해야 합니다.',
+        '60초 안에 같은 알림이 있어 중복 확인이 필요합니다.',
       );
       expect(
         depositReasonLabel('match_error'),
-        '자동 매칭 중 오류가 발생해 수동 확인이 필요합니다.',
+        '자동 매칭 오류, 수동 확인이 필요합니다.',
       );
       expect(validateDepositAccountLabel('CCC', enabled: true), isNotNull);
       expect(validateDepositAccountLabel('모임통장', enabled: true), isNotNull);
@@ -987,7 +987,7 @@ void main() {
     testWidgets('빈 상태와 오류 상태를 표시한다', (tester) async {
       final emptyRepo = _FakeDepositRepo()..deposits = [];
       await _pump(tester, const AdminDepositsPage(), depositRepo: emptyRepo);
-      expect(find.textContaining('수집된 입금 내역이 아직 없습니다'), findsOneWidget);
+      expect(find.textContaining('수집된 입금 내역이 없습니다'), findsOneWidget);
 
       final errRepo = _FakeDepositRepo()
         ..fetchError = const AppException('입금 내역 조회 오류');

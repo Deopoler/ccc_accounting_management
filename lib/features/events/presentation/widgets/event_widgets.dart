@@ -167,8 +167,8 @@ class PaymentProgress extends StatelessWidget {
         if (summary.hasPreregActivity) ...[
           const SizedBox(height: 4),
           Text(
-            '가등록 ${summary.preregCount}명 · 잔금까지 완료 ${summary.balancePaidCount}명 · '
-            '잔금 대기 ${summary.preregPendingCount}명',
+            '가등록 ${summary.preregCount}명 · 완등록금 완료 ${summary.balancePaidCount}명 · '
+            '대기 ${summary.preregPendingCount}명',
             style: TextStyle(fontSize: 13, color: c.textSecondary),
           ),
         ],
@@ -204,7 +204,7 @@ class PaymentProgressPlaceholder extends StatelessWidget {
   }
 }
 
-/// 관리자 이벤트 화면: 가등록 / 잔금 / 완납을 나눈 인원과 수금액. 행 목록에서 계산한 [summary] 를 받는다.
+/// 관리자 이벤트 화면: 가등록 / 완등록금 / 완납을 나눈 인원과 수금액. 행 목록에서 계산한 [summary] 를 받는다.
 class PreregBreakdown extends StatelessWidget {
   const PreregBreakdown({super.key, required this.summary});
 
@@ -223,14 +223,14 @@ class PreregBreakdown extends StatelessWidget {
           style: style,
         ),
         Text(
-          '잔금까지 완료 ${summary.balancePaidCount}명${won(summary.balanceCollected)} (잔금분)',
+          '완등록금 완료 ${summary.balancePaidCount}명${won(summary.balanceCollected)}',
           style: style,
         ),
         Text(
           '할인 없이 완납 ${summary.fullPaidCount}명${won(summary.fullCollected)}',
           style: style,
         ),
-        Text('가등록 후 잔금 대기 ${summary.preregPendingCount}명', style: style),
+        Text('완등록금 대기 ${summary.preregPendingCount}명', style: style),
       ],
     );
   }
@@ -257,10 +257,10 @@ class PaymentStatusDetail extends StatelessWidget {
       EventPaymentState.none => null,
       EventPaymentState.preregPaid =>
         '가등록 ${formatWon(p.preregPaidAmount ?? 0)} 입금'
-            '${r.remaining > 0 ? ' · 잔금 ${formatWon(r.remaining)} 남음' : ''}',
+            '${r.remaining > 0 ? ' · 완등록금 ${formatWon(r.remaining)} 남음' : ''}',
       EventPaymentState.fullPaid =>
         '납부 ${formatWon(p.paidAmount ?? r.expectedAmount)}'
-            '${isWholeTotal(p) ? ' (가등록+잔금 한 번에)' : ''}',
+            '${isWholeTotal(p) ? ' (가등록+완등록금 한 번에)' : ''}',
     };
     if (line == null && diff == null) return const SizedBox.shrink();
     return Column(
@@ -307,12 +307,12 @@ class MemberPayNow extends StatelessWidget {
       children: [
         if (now.done)
           Text(
-            '완등록이 끝났습니다. 더 내실 금액은 없습니다.',
+            '완등록 완료',
             style: TextStyle(fontSize: 14, color: c.textSecondary),
           )
         else if (now.needsCheck)
           Text(
-            '낼 금액을 정할 수 없습니다. 관리자에게 문의해 주세요.',
+            '낼 금액 확인 필요 · 관리자에게 문의해 주세요.',
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w600,
@@ -324,7 +324,6 @@ class MemberPayNow extends StatelessWidget {
           AmountText(now.amount!, highlight: true),
         ],
         for (final line in now.paidLines) Text(line, style: small),
-        for (final note in now.notes) Text(note, style: small),
         const SizedBox(height: 4),
         for (final line in preregDeadlineLines(event, today))
           Text(line, style: small),

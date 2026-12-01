@@ -42,10 +42,6 @@ class BankAccountFormPlaceholder extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SectionTitle('송금 계좌'),
-          Text(
-            '교재 신청 완료 화면과 이벤트 화면에서 회원에게 안내됩니다.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
           const SizedBox(height: 16),
           const SkeletonRegion(
             child: Column(
@@ -151,10 +147,6 @@ class _BankAccountFormState extends ConsumerState<BankAccountForm> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const SectionTitle('송금 계좌'),
-            Text(
-              '교재 신청 완료 화면과 이벤트 화면에서 회원에게 안내됩니다.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
             const SizedBox(height: 16),
             TextFormField(
               controller: _bank,

@@ -3,7 +3,6 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/router/routes.dart';
-import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_widgets.dart';
 import '../../../core/widgets/feedback.dart';
 import '../../../core/widgets/responsive.dart';
@@ -115,12 +114,6 @@ class AdminCampusesPage extends ConsumerWidget {
                 ],
               ),
             ),
-          Text(
-            '캠퍼스를 고르면 관리자 화면(교재 / 이벤트 / 입금 내역 / 회원·계좌)이 그 캠퍼스로 바뀝니다. '
-            '캠퍼스 관리자는 회원·계좌에서 지정합니다.',
-            style: TextStyle(fontSize: 13, color: context.colors.textSecondary),
-          ),
-          const SizedBox(height: 16),
           AsyncValueView(
             value: campuses,
             showRefreshIndicator: false,
@@ -148,7 +141,7 @@ class AdminCampusesPage extends ConsumerWidget {
                         ],
                       ),
                       subtitle: Text(
-                        '코드 ${c.code} · 로그인 아이디 학번@${c.emailDomain}',
+                        '코드 ${c.code} · 학번@${c.emailDomain}',
                       ),
                       trailing: PopupMenuButton<String>(
                         tooltip: '더보기',
@@ -242,8 +235,8 @@ class _NewCampusDialogState extends State<_NewCampusDialog> {
                     decoration: InputDecoration(
                       labelText: '코드 (예: snu)',
                       helperText: code.isEmpty || validateCampusCode(code) != null
-                          ? '로그인 아이디에 쓰이며 나중에 바꿀 수 없습니다.'
-                          : '로그인 아이디: 학번@$code.ccc.local (바꿀 수 없음)',
+                          ? null
+                          : '로그인 아이디: 학번@$code.ccc.local',
                       helperMaxLines: 2,
                     ),
                     onChanged: (_) => setState(() {}),

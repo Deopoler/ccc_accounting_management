@@ -149,7 +149,7 @@
       }
     },
     {
-      "name": "가등록 입금 후 마감일 당일은 잔금(기간은 prereg)",
+      "name": "가등록 입금 후 마감일 당일은 완등록금(기간은 prereg)",
       "event": "prereg",
       "state": "prereg_paid",
       "preregSlot": true,
@@ -164,7 +164,7 @@
       }
     },
     {
-      "name": "가등록 입금 후 완등록 기간 잔금",
+      "name": "가등록 입금 후 완등록 기간 완등록금",
       "event": "prereg",
       "state": "prereg_paid",
       "preregSlot": true,
@@ -269,7 +269,7 @@
       }
     },
     {
-      "name": "개인 금액 기준 잔금",
+      "name": "개인 금액 기준 완등록금",
       "event": "prereg",
       "state": "prereg_paid",
       "preregSlot": true,
@@ -284,7 +284,7 @@
       }
     },
     {
-      "name": "개인 금액이 낮아 잔금이 0이면 기대 금액 0",
+      "name": "개인 금액이 낮아 완등록금이 0이면 기대 금액 0",
       "event": "prereg",
       "state": "none",
       "preregSlot": false,
@@ -314,7 +314,7 @@
       }
     },
     {
-      "name": "가등록 입금 후 잔금이 0 이하면 기대 금액 0",
+      "name": "가등록 입금 후 완등록금이 0 이하면 기대 금액 0",
       "event": "prereg",
       "state": "prereg_paid",
       "preregSlot": true,
@@ -329,7 +329,7 @@
       }
     },
     {
-      "name": "완납은 잔금이 0 이하여도 기록 기준 기대 금액",
+      "name": "완납은 완등록금이 0 이하여도 기록 기준 기대 금액",
       "event": "prereg",
       "state": "full_paid",
       "preregSlot": true,

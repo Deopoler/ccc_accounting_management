@@ -47,7 +47,7 @@ class OrderCompletePage extends ConsumerWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            '아래 계좌로 합계 금액을 송금해 주세요.\n회계 담당자가 입금을 확인하면 상태가 "입금확인"으로 바뀝니다.',
+            '아래 계좌로 합계 금액을 송금해 주세요.',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
@@ -91,7 +91,7 @@ class OrderCompletePage extends ConsumerWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            '아래 계좌로 합계 금액을 송금해 주세요.\n회계 담당자가 입금을 확인하면 상태가 "입금확인"으로 바뀝니다.',
+            '아래 계좌로 합계 금액을 송금해 주세요.',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,

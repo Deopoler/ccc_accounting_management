@@ -13,11 +13,6 @@ class SignupPushCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return const _PushCard(
       title: '가입 신청 알림',
-      description:
-          '새 가입 신청이 들어오면 이 기기로 알림을 보냅니다. '
-          '앱을 닫아 두어도 받을 수 있고, 기기(브라우저)마다 따로 켭니다.\n'
-          '캠퍼스 관리자는 자기 캠퍼스, 총괄 관리자는 모든 캠퍼스의 가입 신청을 받습니다. '
-          '총괄 관리자는 새 피드백 알림도 함께 받습니다.',
       enabledSnack: '이 기기에서 가입 신청 알림을 받습니다.',
       disabledSnack: '이 기기의 가입 신청 알림을 껐습니다.',
     );
@@ -32,9 +27,6 @@ class OrderPushCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return const _PushCard(
       title: '교재 도착 알림',
-      description:
-          '신청한 교재가 도착(배송)되면 이 기기로 알림을 보냅니다. '
-          '앱을 닫아 두어도 받을 수 있고, 기기(브라우저)마다 따로 켭니다.',
       enabledSnack: '이 기기에서 교재 도착 알림을 받습니다.',
       disabledSnack: '이 기기의 교재 도착 알림을 껐습니다.',
     );
@@ -44,13 +36,11 @@ class OrderPushCard extends StatelessWidget {
 class _PushCard extends ConsumerStatefulWidget {
   const _PushCard({
     required this.title,
-    required this.description,
     required this.enabledSnack,
     required this.disabledSnack,
   });
 
   final String title;
-  final String description;
   final String enabledSnack;
   final String disabledSnack;
 
@@ -80,7 +70,6 @@ class _PushCardState extends ConsumerState<_PushCard> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final status = ref.watch(signupPushProvider);
     final value = status.value;
 
@@ -95,13 +84,11 @@ class _PushCardState extends ConsumerState<_PushCard> {
 
     final hint = switch (value) {
       SignupPushStatus.unsupported =>
-        '이 브라우저는 알림을 지원하지 않습니다. Chrome, Edge, Safari 최신 버전에서 열어 주세요.',
+        '이 브라우저는 알림을 지원하지 않습니다.',
       SignupPushStatus.needsInstall =>
-        'iPhone / iPad 는 Safari 공유 버튼 > "홈 화면에 추가"로 설치한 앱에서 알림을 켤 수 있습니다.',
+        'iPhone / iPad 는 "홈 화면에 추가"한 앱에서 켤 수 있습니다.',
       SignupPushStatus.denied =>
-        '알림 권한이 거부되어 있습니다. 브라우저(또는 기기) 설정에서 이 사이트의 알림을 허용한 뒤 다시 열어 주세요.',
-      SignupPushStatus.pendingPermission =>
-        '브라우저 알림 권한을 허용하면 바로 알림을 받을 수 있습니다.',
+        '알림 권한이 거부되었습니다. 브라우저 설정에서 허용해 주세요.',
       _ => null,
     };
 
@@ -132,10 +119,9 @@ class _PushCardState extends ConsumerState<_PushCard> {
               padding: const EdgeInsets.only(right: 8),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 8,
                 children: [
-                  Text(widget.description, style: theme.textTheme.bodyMedium),
-                  if (hint != null) ...[
-                    const SizedBox(height: 8),
+                  if (hint != null)
                     Text(
                       hint,
                       style: TextStyle(
@@ -143,9 +129,7 @@ class _PushCardState extends ConsumerState<_PushCard> {
                         color: context.colors.textSecondary,
                       ),
                     ),
-                  ],
-                  if (value == SignupPushStatus.pendingPermission) ...[
-                    const SizedBox(height: 12),
+                  if (value == SignupPushStatus.pendingPermission)
                     Align(
                       alignment: Alignment.centerRight,
                       child: OutlinedButton(
@@ -153,9 +137,7 @@ class _PushCardState extends ConsumerState<_PushCard> {
                         child: const Text('알림 권한 허용'),
                       ),
                     ),
-                  ],
-                  if (status.hasError) ...[
-                    const SizedBox(height: 8),
+                  if (status.hasError)
                     Text(
                       '알림 상태를 확인하지 못했습니다.',
                       style: TextStyle(
@@ -163,7 +145,6 @@ class _PushCardState extends ConsumerState<_PushCard> {
                         color: context.colors.textSecondary,
                       ),
                     ),
-                  ],
                 ],
               ),
             ),

@@ -70,7 +70,7 @@ class _SignupPageState extends ConsumerState<SignupPage>
     ref.watch(campusesProvider); // 목록을 불러오면 다시 그린다.
     return AuthCard(
       title: '가입하기',
-      subtitle: '학번과 이름을 정확히 입력해 주세요. 회계 담당자가 확인 후 승인하면 이용할 수 있습니다.',
+      subtitle: '학번과 이름을 정확히 입력해 주세요.',
       leading: IconButton(
         tooltip: '로그인으로',
         icon: const Icon(Icons.arrow_back),
@@ -86,7 +86,6 @@ class _SignupPageState extends ConsumerState<SignupPage>
                 value: campus,
                 onChanged: pickCampus,
                 enabled: !_submitting,
-                helperText: '로그인할 때도 같은 캠퍼스를 고릅니다. 바꿀 수 없습니다.',
               ),
               TextFormField(
                 controller: _studentId,
@@ -94,7 +93,6 @@ class _SignupPageState extends ConsumerState<SignupPage>
                 decoration: const InputDecoration(
                   labelText: '학번',
                   prefixIcon: Icon(Icons.badge_outlined),
-                  helperText: '로그인 아이디로 사용되며 바꿀 수 없습니다.',
                 ),
                 autofillHints: const [AutofillHints.username],
                 textInputAction: TextInputAction.next,

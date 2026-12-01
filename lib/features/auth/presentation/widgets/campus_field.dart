@@ -31,7 +31,7 @@ class CampusField extends ConsumerWidget {
         list.isEmpty
             ? const Padding(
                 padding: EdgeInsets.only(bottom: 16),
-                child: FormErrorText('등록된 캠퍼스가 없습니다. 회계 담당자에게 문의해 주세요.'),
+                child: FormErrorText('등록된 캠퍼스가 없습니다.'),
               )
             : const SizedBox.shrink(),
       AsyncData(value: final list) => Padding(

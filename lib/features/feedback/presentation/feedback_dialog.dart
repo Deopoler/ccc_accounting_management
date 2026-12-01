@@ -71,7 +71,6 @@ class _FeedbackDialogState extends ConsumerState<FeedbackDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                '앱을 쓰면서 불편했던 점이나 바라는 점을 남겨 주세요. '
                 '총괄 관리자만 볼 수 있습니다.',
                 style: theme.textTheme.bodySmall,
               ),

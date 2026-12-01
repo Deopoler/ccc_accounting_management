@@ -159,7 +159,7 @@ class _OrderCardState extends ConsumerState<_OrderCard> {
     final ok = await showConfirmDialog(
       context,
       title: '교재 수령 확인',
-      message: '교재를 받으셨나요?\n수령 완료로 표시하면 되돌릴 수 없어요.',
+      message: '교재를 받으셨나요?\n수령 완료는 되돌릴 수 없습니다.',
       confirmLabel: '수령 완료',
     );
     if (!ok || !mounted) return;

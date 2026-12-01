@@ -284,7 +284,7 @@ class EventPayment {
   final int? paidAmount;
   final String? preregDepositId;
 
-  /// 가등록 + 잔금을 한 번에 받은 합산 건.
+  /// 가등록 + 완등록금을 한 번에 받은 합산 건.
   final bool paidWholeTotal;
   final EventMember? member;
 
@@ -484,19 +484,19 @@ class EventSummary {
   /// 대상 전원의 금액 합계 (개인별 금액 반영).
   final int expectedAmount;
 
-  /// 가등록 입금을 한 회원 수(잔금까지 낸 회원 포함)와 그 입금 합계.
+  /// 가등록 입금을 한 회원 수(완등록금까지 낸 회원 포함)와 그 입금 합계.
   final int preregCount;
   final int preregCollected;
 
-  /// 가등록 후 완납한 회원 수(잔금 또는 합산) / 가등록 없이 완납한 회원 수.
+  /// 가등록 후 완납한 회원 수(완등록금 또는 합산) / 가등록 없이 완납한 회원 수.
   final int balancePaidCount;
   final int fullPaidCount;
 
-  /// 잔금으로 받은 금액 / 가등록 없이 전액으로 받은 금액. 서버 요약 뷰에는 없어 행 목록에서 계산했을 때만 있다.
+  /// 완등록금으로 받은 금액 / 가등록 없이 전액으로 받은 금액. 서버 요약 뷰에는 없어 행 목록에서 계산했을 때만 있다.
   final int? balanceCollected;
   final int? fullCollected;
 
-  /// 가등록 입금 후 아직 잔금을 내지 않은 회원 수.
+  /// 가등록 입금 후 아직 완등록금을 내지 않은 회원 수.
   int get preregPendingCount => preregCount - balancePaidCount;
 
   /// 가등록 관련 기록이 있어 가등록 단계별 숫자를 보여줄 가치가 있다.

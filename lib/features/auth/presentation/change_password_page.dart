@@ -76,9 +76,7 @@ class _ChangePasswordPageState extends ConsumerState<ChangePasswordPage> {
 
     return AuthCard(
       title: forced ? '비밀번호를 변경해 주세요' : '비밀번호 변경',
-      subtitle: forced
-          ? '처음 로그인하셨습니다. 기본 비밀번호를 본인만 아는 새 비밀번호로 변경해야 서비스를 이용할 수 있습니다.'
-          : '현재 비밀번호를 확인한 뒤 새 비밀번호로 변경합니다.',
+      subtitle: forced ? '기본 비밀번호를 새 비밀번호로 바꿔 주세요.' : null,
       leading: forced
           ? null
           : IconButton(
