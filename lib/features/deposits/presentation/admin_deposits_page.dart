@@ -11,6 +11,8 @@ import '../../../core/widgets/skeleton.dart';
 import '../../../core/widgets/state_views.dart';
 import '../../admin/presentation/admin_order_providers.dart';
 import '../../campus/presentation/campus_providers.dart';
+import '../../events/domain/event.dart';
+import '../../events/domain/event_prereg.dart';
 import '../../events/presentation/event_providers.dart';
 import '../domain/bank_deposit.dart';
 import 'deposit_providers.dart';
@@ -122,7 +124,9 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
 
   Future<void> _undo(BankDeposit deposit) async {
     final who = deposit.depositorName ?? '이 입금';
-    final amountText = deposit.amount == null ? '' : ' (${formatWon(deposit.amount!)})';
+    final amountText = deposit.amount == null
+        ? ''
+        : ' (${formatWon(deposit.amount!)})';
     final ok = await showConfirmDialog(
       context,
       title: '입금 확인 취소',
@@ -142,8 +146,9 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
 
   Future<void> _clearDuplicate(BankDeposit deposit) async {
     final who = deposit.depositorName ?? '이 입금';
-    final amountText =
-        deposit.amount == null ? '' : ' (${formatWon(deposit.amount!)})';
+    final amountText = deposit.amount == null
+        ? ''
+        : ' (${formatWon(deposit.amount!)})';
     final ok = await showConfirmDialog(
       context,
       title: '중복 아님 확인',
@@ -206,8 +211,8 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
       final next = results.isEmpty ? null : results.first.status;
       final message = switch (next) {
         DepositStatus.autoMatched => '다시 해석해 자동 확인했습니다.',
-        DepositStatus.unmatched || DepositStatus.ambiguous =>
-          '해석에 성공했습니다. 검토 목록에서 대상을 연결해 주세요.',
+        DepositStatus.unmatched ||
+        DepositStatus.ambiguous => '해석에 성공했습니다. 검토 목록에서 대상을 연결해 주세요.',
         DepositStatus.ignored => '입금 알림이 아니어서 무시 처리했습니다.',
         _ => '여전히 해석하지 못했습니다. 파서 수정 후 다시 시도해 주세요.',
       };
@@ -253,9 +258,49 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
       builder: (_) => _LinkDepositDialog(deposit: deposit),
     );
     if (result == null || !mounted) return;
-    final mismatch =
+    var mismatch =
         deposit.amount != null && result.targetAmount != deposit.amount;
-    if (mismatch) {
+    if (result is _EventLinkSelection &&
+        result.quotable &&
+        deposit.amount != null) {
+      // 연결 직전에 서버가 정한 유형과 기대 금액을 다시 받는다. 목록 값은 오래됐을 수 있다.
+      final EventAmountResult quote;
+      try {
+        quote = await ref
+            .read(depositRepositoryProvider)
+            .fetchEventLinkQuote(
+              eventId: result.eventId,
+              eventPaymentId: result.eventPaymentId,
+              depositedAt: deposit.depositedAt,
+              depositAmount: deposit.amount!,
+            );
+      } catch (e) {
+        if (mounted) showErrorSnack(context, e);
+        return;
+      }
+      if (!mounted) return;
+      mismatch = quote.expectedAmount != deposit.amount;
+      final type = payTypeLabel(quote.payableType);
+      if (mismatch) {
+        final ok = await showConfirmDialog(
+          context,
+          title: '금액 불일치 확인',
+          message:
+              '입금 금액(${formatWon(deposit.amount!)})이 $type 기대 금액(${formatWon(quote.expectedAmount)})과 다릅니다.\n'
+              '연결하면 서버가 정한 유형($type)으로 입금액 ${formatWon(deposit.amount!)}을 기록합니다. 그래도 연결할까요?',
+          confirmLabel: '금액 달라도 연결',
+        );
+        if (!ok || !mounted) return;
+      } else if (quote.payableType != 'full') {
+        final ok = await showConfirmDialog(
+          context,
+          title: '입금 연결 확인',
+          message: '$type ${formatWon(deposit.amount!)}으로 기록합니다.',
+          confirmLabel: '연결',
+        );
+        if (!ok || !mounted) return;
+      }
+    } else if (mismatch) {
       final ok = await showConfirmDialog(
         context,
         title: '금액 불일치 확인',
@@ -269,20 +314,22 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
     await _runFor(
       deposit.id,
       () => switch (result) {
-        _EventLinkSelection(:final eventPaymentId) => ref
-            .read(depositRepositoryProvider)
-            .linkToEvent(
-              deposit.id,
-              eventPaymentId,
-              allowAmountMismatch: mismatch,
-            ),
-        _OrdersLinkSelection(:final orderIds) => ref
-            .read(depositRepositoryProvider)
-            .linkToOrders(
-              deposit.id,
-              orderIds,
-              allowAmountMismatch: mismatch,
-            ),
+        _EventLinkSelection(:final eventPaymentId) =>
+          ref
+              .read(depositRepositoryProvider)
+              .linkToEvent(
+                deposit.id,
+                eventPaymentId,
+                allowAmountMismatch: mismatch,
+              ),
+        _OrdersLinkSelection(:final orderIds) =>
+          ref
+              .read(depositRepositoryProvider)
+              .linkToOrders(
+                deposit.id,
+                orderIds,
+                allowAmountMismatch: mismatch,
+              ),
       },
       successMessage: '입금 대상을 연결했습니다.',
     );
@@ -310,7 +357,9 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
   bool _matchesSearch(BankDeposit d, String query) {
     final q = query.trim();
     if (q.isEmpty) return true;
-    final amountStr = d.amount == null ? '' : '${d.amount} ${formatWon(d.amount!)}';
+    final amountStr = d.amount == null
+        ? ''
+        : '${d.amount} ${formatWon(d.amount!)}';
     final haystack = [
       d.depositorName ?? '',
       amountStr,
@@ -353,7 +402,8 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
 
     final depositsAsync = ref.watch(bankDepositsProvider(_filter));
     final countsAsync = ref.watch(depositCountsProvider);
-    final depositsReady = activeCampusId != null && depositsAsync.hasUsableValue;
+    final depositsReady =
+        activeCampusId != null && depositsAsync.hasUsableValue;
     final countsReady = activeCampusId != null && countsAsync.hasUsableValue;
     final countsError = countsAsync.hasError && !countsAsync.isLoading;
     final counts = countsReady ? countsAsync.requireValue : null;
@@ -417,7 +467,8 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
             else if (visible.isEmpty)
               EmptyView(
                 icon: Icons.check_circle_outline,
-                message: _filter == DepositFilter.needsReview &&
+                message:
+                    _filter == DepositFilter.needsReview &&
                         _search.text.trim().isEmpty
                     ? '확인이 필요한 입금이 없습니다.'
                     : hasMore
@@ -568,11 +619,11 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
                           OutlinedButton.icon(
                             onPressed:
                                 _bulkReparsing ||
-                                        _busy.isNotEmpty ||
-                                        !depositsReady ||
-                                        depositsAsync.isRefreshing
-                                    ? null
-                                    : _reparseAllUnparsed,
+                                    _busy.isNotEmpty ||
+                                    !depositsReady ||
+                                    depositsAsync.isRefreshing
+                                ? null
+                                : _reparseAllUnparsed,
                             icon: const Icon(Icons.replay, size: 18),
                             label: Text(
                               _bulkReparsing
@@ -797,7 +848,8 @@ class _DepositCard extends StatelessWidget {
                       ),
               ),
             ],
-            if (d.candidates.isNotEmpty && d.status == DepositStatus.ambiguous) ...[
+            if (d.candidates.isNotEmpty &&
+                d.status == DepositStatus.ambiguous) ...[
               const SizedBox(height: 8),
               Text(
                 '후보: ${d.candidates.take(3).map((x) => '${x.label} (${formatWon(x.amount)})').join(', ')}'
@@ -862,9 +914,18 @@ sealed class _LinkSelection {
 }
 
 class _EventLinkSelection extends _LinkSelection {
-  const _EventLinkSelection(this.eventPaymentId, {required super.targetAmount});
+  const _EventLinkSelection(
+    this.eventPaymentId, {
+    required super.targetAmount,
+    required this.eventId,
+    required this.quotable,
+  });
 
   final String eventPaymentId;
+  final String eventId;
+
+  /// 가등록 규칙을 쓸 수 있는 대상이라 서버에서 유형과 기대 금액을 받아야 한다.
+  final bool quotable;
 }
 
 class _OrdersLinkSelection extends _LinkSelection {
@@ -922,6 +983,25 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
     return matchedCount == wanted.length ? sum : null;
   }
 
+  /// 가등록 규칙을 쓸 수 있는 이벤트 후보는 입금 시각 기준으로 서버가 기록할 유형과 금액을 보여준다.
+  String _candidateAmountText(
+    DepositCandidate cand,
+    int freshAmount,
+    UnpaidLinkTargets? targets,
+  ) {
+    if (cand.isEvent && targets != null) {
+      final target = _findEventTarget(targets, cand.eventPaymentId ?? '');
+      final quote = target?.quoteFor(
+        widget.deposit.depositedAt,
+        widget.deposit.amount,
+      );
+      if (quote != null) {
+        return '${payTypeLabel(quote.payableType)} ${formatWon(quote.expectedAmount)}';
+      }
+    }
+    return formatWon(freshAmount);
+  }
+
   void _pruneSelections(UnpaidLinkTargets targets) {
     final validOrderIds = {for (final o in targets.orders) o.orderId};
     final validEventIds = {for (final p in targets.eventPayments) p.paymentId};
@@ -938,13 +1018,36 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
     });
   }
 
+  /// 목록 제목: 가등록 규칙을 쓸 수 있으면 입금 시각 기준 유형과 금액, 아니면 기존 금액.
+  String _eventTargetTitle(UnpaidEventTarget p, BankDeposit d) {
+    final quote = p.quoteFor(d.depositedAt, d.amount);
+    final who = '${p.memberName} (${p.studentId})';
+    if (quote == null || !(p.event?.hasPrereg ?? false)) {
+      return '$who · ${formatWon(quote?.expectedAmount ?? p.amount)}';
+    }
+    return '$who · ${payTypeLabel(quote.payableType)} ${formatWon(quote.expectedAmount)}';
+  }
+
+  UnpaidEventTarget? _findEventTarget(UnpaidLinkTargets targets, String id) {
+    for (final p in targets.eventPayments) {
+      if (p.paymentId == id) return p;
+    }
+    return null;
+  }
+
   void _pickCandidate(DepositCandidate cand, UnpaidLinkTargets targets) {
     final amount = _freshCandidateAmount(cand, targets);
     if (amount == null) return;
     if (cand.isEvent) {
+      final target = _findEventTarget(targets, cand.eventPaymentId!);
       Navigator.pop(
         context,
-        _EventLinkSelection(cand.eventPaymentId!, targetAmount: amount),
+        _EventLinkSelection(
+          cand.eventPaymentId!,
+          targetAmount: amount,
+          eventId: target?.eventId ?? cand.eventId ?? '',
+          quotable: target?.event != null,
+        ),
       );
     } else {
       Navigator.pop(
@@ -971,7 +1074,12 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
       if (payment == null) return;
       Navigator.pop(
         context,
-        _EventLinkSelection(payment.paymentId, targetAmount: payment.amount),
+        _EventLinkSelection(
+          payment.paymentId,
+          targetAmount: payment.amount,
+          eventId: payment.eventId,
+          quotable: payment.event != null,
+        ),
       );
     } else {
       final validOrders = targets.orders
@@ -981,10 +1089,9 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
       final selectedSum = validOrders.fold<int>(0, (sum, o) => sum + o.amount);
       Navigator.pop(
         context,
-        _OrdersLinkSelection(
-          [for (final o in validOrders) o.orderId],
-          targetAmount: selectedSum,
-        ),
+        _OrdersLinkSelection([
+          for (final o in validOrders) o.orderId,
+        ], targetAmount: selectedSum),
       );
     }
   }
@@ -1027,7 +1134,8 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
     final activeSelectedOrderIds = _selectedOrderIds
         .where(validOrderIds.contains)
         .toSet();
-    final activeSelectedEventId = validEventIds.contains(_selectedEventPaymentId)
+    final activeSelectedEventId =
+        validEventIds.contains(_selectedEventPaymentId)
         ? _selectedEventPaymentId
         : null;
     final canSubmit =
@@ -1086,7 +1194,11 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
                                   style: theme.textTheme.bodyMedium,
                                 ),
                                 Text(
-                                  formatWon(freshAmount),
+                                  _candidateAmountText(
+                                    cand,
+                                    freshAmount,
+                                    displayTargets,
+                                  ),
                                   style: theme.textTheme.bodySmall,
                                 ),
                               ],
@@ -1096,8 +1208,8 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
                           OutlinedButton(
                             onPressed:
                                 displayTargets == null || targetsAsync.isLoading
-                                    ? null
-                                    : () => _pickCandidate(cand, displayTargets),
+                                ? null
+                                : () => _pickCandidate(cand, displayTargets),
                             child: const Text('연결'),
                           ),
                         ],
@@ -1134,10 +1246,7 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
               Expanded(
                 child: AsyncValueView<UnpaidLinkTargets>(
                   value: targetsAsync,
-                  loading: const SkeletonList.tiles(
-                    count: 4,
-                    hasLeading: true,
-                  ),
+                  loading: const SkeletonList.tiles(count: 4, hasLeading: true),
                   onRetry: () => ref.invalidate(unpaidLinkTargetsProvider),
                   data: (targets) {
                     if (_tab == _LinkTab.orders) {
@@ -1209,32 +1318,59 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
                     if (filtered.isEmpty) {
                       return const EmptyView(message: '연결할 미납 이벤트가 없습니다.');
                     }
-                    return ListView(
+                    final selectedTarget = activeSelectedEventId == null
+                        ? null
+                        : _findEventTarget(targets, activeSelectedEventId);
+                    final selectedQuote = selectedTarget?.quoteFor(
+                      d.depositedAt,
+                      d.amount,
+                    );
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        for (final p in filtered)
-                          ListTile(
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                            ),
-                            selected: activeSelectedEventId == p.paymentId,
-                            leading: Icon(
-                              activeSelectedEventId == p.paymentId
-                                  ? Icons.radio_button_checked
-                                  : Icons.radio_button_off,
-                              color: activeSelectedEventId == p.paymentId
-                                  ? c.primary
-                                  : c.textSecondary,
-                            ),
-                            title: Text(
-                              '${p.memberName} (${p.studentId}) · ${formatWon(p.amount)}',
-                            ),
-                            subtitle: Text(
-                              '${p.eventTitle} · 입금자명 ${p.expectedDepositName}',
-                            ),
-                            onTap: () => setState(
-                              () => _selectedEventPaymentId = p.paymentId,
+                        if (selectedQuote != null)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Text(
+                              '기록 예정: ${payTypeLabel(selectedQuote.payableType)} '
+                              '${formatWon(selectedQuote.expectedAmount)}'
+                              '${d.amount != null && d.amount != selectedQuote.expectedAmount ? ' · 입금액 ${formatWon(d.amount!)}과 다름 (연결할 때 한 번 더 확인)' : ''}',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: c.primary,
+                              ),
                             ),
                           ),
+                        Expanded(
+                          child: ListView(
+                            children: [
+                              for (final p in filtered)
+                                ListTile(
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                  selected:
+                                      activeSelectedEventId == p.paymentId,
+                                  leading: Icon(
+                                    activeSelectedEventId == p.paymentId
+                                        ? Icons.radio_button_checked
+                                        : Icons.radio_button_off,
+                                    color: activeSelectedEventId == p.paymentId
+                                        ? c.primary
+                                        : c.textSecondary,
+                                  ),
+                                  title: Text(_eventTargetTitle(p, d)),
+                                  subtitle: Text(
+                                    '${p.eventTitle} · 입금자명 ${p.expectedDepositName}',
+                                  ),
+                                  onTap: () => setState(
+                                    () => _selectedEventPaymentId = p.paymentId,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                       ],
                     );
                   },
@@ -1252,8 +1388,8 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
         FilledButton(
           onPressed:
               displayTargets == null || targetsAsync.isLoading || !canSubmit
-                  ? null
-                  : () => _submitManual(displayTargets),
+              ? null
+              : () => _submitManual(displayTargets),
           child: const Text('연결'),
         ),
       ],

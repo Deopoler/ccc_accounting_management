@@ -1,3 +1,6 @@
+import '../../events/domain/event.dart';
+import '../../events/domain/event_prereg.dart';
+
 enum DepositStatus {
   unparsed('unparsed', '해석 실패'),
   unmatched('unmatched', '미매칭'),
@@ -319,6 +322,8 @@ class UnpaidEventTarget {
     required this.studentId,
     required this.amount,
     required this.expectedDepositName,
+    this.event,
+    this.payment,
   });
 
   final String paymentId;
@@ -326,8 +331,27 @@ class UnpaidEventTarget {
   final String eventTitle;
   final String memberName;
   final String studentId;
+
+  /// 오늘(Asia/Seoul) 기준으로 이 회원이 내야 할 금액.
   final int amount;
   final String expectedDepositName;
+
+  /// 가등록 규칙을 적용하기 위한 이벤트 / 송금 행. 없으면 [amount] 만 쓴다.
+  final Event? event;
+  final EventPayment? payment;
+
+  /// 입금 시각과 금액이 주어졌을 때 서버(get_event_payment_amount)가 기록할 유형과 기대 금액의 로컬 계산.
+  /// 가등록 규칙을 쓸 수 없으면 null.
+  EventAmountResult? quoteFor(DateTime depositedAt, int? depositAmount) {
+    final e = event;
+    final p = payment;
+    if (e == null || p == null) return null;
+    return p.amountAt(
+      e,
+      seoulDate(depositedAt),
+      depositAmount: depositAmount,
+    );
+  }
 }
 
 class UnpaidOrderTarget {
@@ -382,6 +406,20 @@ String depositReasonLabel(String? reason, {DepositStatus? status}) {
     'exact_textbook_round_sum' => '같은 회차 교재 신청 합계와 일치했습니다.',
     'prefix_textbook_round_sum' => '잘린 입금자명과 같은 회차 교재 합계가 일치했습니다.',
     'no_candidate' => '일치하는 미납 교재 신청이나 이벤트가 없습니다.',
+    'exact_event_prereg' => '가등록 기간에 이벤트 입금자명과 가등록금이 일치했습니다.',
+    'prefix_event_prereg' => '가등록 기간에 잘린 이벤트 입금자명과 가등록금이 일치했습니다.',
+    'exact_event_prereg_and_balance' =>
+      '가등록 기간에 이벤트 입금자명과 할인 적용 합계가 일치해 가등록과 잔금을 함께 확인했습니다.',
+    'prefix_event_prereg_and_balance' =>
+      '가등록 기간에 잘린 이벤트 입금자명과 할인 적용 합계가 일치해 가등록과 잔금을 함께 확인했습니다.',
+    'exact_event_balance' => '가등록자의 잔금과 이벤트 입금자명이 일치했습니다.',
+    'prefix_event_balance' => '가등록자의 잔금과 잘린 이벤트 입금자명이 일치했습니다.',
+    'exact_event_full' => '완등록 기간에 이벤트 입금자명과 전액이 일치했습니다.',
+    'prefix_event_full' => '완등록 기간에 잘린 이벤트 입금자명과 전액이 일치했습니다.',
+    'period_boundary' =>
+      '입금 시각과 알림 수신 시각이 가등록 종료일을 사이에 두고 있어 자동 확인하지 않았습니다. 직접 대상을 연결해 주세요.',
+    'period_unknown' =>
+      '알림에 입금 시각이 없어 가등록 기간인지 알 수 없습니다. 직접 대상을 연결해 주세요.',
     'multiple_candidates' => '이름과 금액이 같은 미납 후보가 여러 건입니다.',
     'cross_type_conflict' => '교재 신청과 이벤트 모두 일치해 자동 확인하지 않았습니다.',
     'same_name_members' => '같은 이름의 회원이 여러 명 있어 확인이 필요합니다.',

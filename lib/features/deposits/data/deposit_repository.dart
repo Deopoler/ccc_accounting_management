@@ -2,6 +2,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/utils/app_exception.dart';
 import '../../events/domain/event.dart';
+import '../../events/domain/event_prereg.dart';
+import '../../textbooks/domain/order_round.dart' show toDateOnly;
 import '../../textbooks/domain/textbook_order.dart';
 import '../domain/bank_deposit.dart';
 
@@ -19,7 +21,10 @@ const _unpaidOrderColumns =
 
 const _unpaidEventPaymentColumns =
     'id, event_id, user_id, amount_override, '
-    'events!inner(id, campus_id, title, amount, deposit_name), '
+    'is_paid, payment_state, prereg_paid_at, prereg_paid_amount, paid_amount, '
+    'paid_whole_total, '
+    'events!inner(id, campus_id, title, amount, deposit_name, due_date, description, '
+    'created_at, prereg_amount, prereg_discount, prereg_end_date), '
     'member:profiles!event_payments_user_id_fkey(student_id, name)';
 
 class DepositRepository {
@@ -128,9 +133,9 @@ class DepositRepository {
       if (ev == null) continue;
       final name = member?['name'] as String? ?? '-';
       final studentId = member?['student_id'] as String? ?? '';
-      final override = (row['amount_override'] as num?)?.toInt();
-      final baseAmount = (ev['amount'] as num? ?? 0).toInt();
       final template = ev['deposit_name'] as String? ?? '';
+      final event = Event.fromJson(ev);
+      final payment = EventPayment.fromJson(row);
       payments.add(
         UnpaidEventTarget(
           paymentId: row['id'] as String,
@@ -138,12 +143,14 @@ class DepositRepository {
           eventTitle: ev['title'] as String? ?? '',
           memberName: name,
           studentId: studentId,
-          amount: override ?? baseAmount,
+          amount: payment.amountAt(event, seoulDate(DateTime.now())).expectedAmount,
           expectedDepositName: renderDepositName(
             template,
             name: name,
             studentId: studentId,
           ),
+          event: event,
+          payment: payment,
         ),
       );
     }
@@ -154,6 +161,33 @@ class DepositRepository {
     });
 
     return UnpaidLinkTargets(orders: orders, eventPayments: payments);
+  }
+
+  /// 연결 직전에 서버가 정한 지불 유형과 기대 금액을 받는다(입금 시각과 금액 기준).
+  Future<EventAmountResult> fetchEventLinkQuote({
+    required String eventId,
+    required String eventPaymentId,
+    required DateTime depositedAt,
+    required int depositAmount,
+  }) async {
+    final data = await _client.rpc<dynamic>(
+      'get_event_payment_amount',
+      params: {
+        'p_event_id': eventId,
+        'p_event_payment_id': eventPaymentId,
+        'p_deposit_date': toDateOnly(seoulDate(depositedAt)),
+        'p_deposit_amount': depositAmount,
+      },
+    );
+    final rows = data as List<dynamic>;
+    if (rows.isEmpty) throw const AppException('이벤트 송금 대상을 찾을 수 없습니다.');
+    final row = rows.first as Map<String, dynamic>;
+    return EventAmountResult(
+      period: row['period'] as String,
+      payableType: row['payable_type'] as String,
+      expectedAmount: (row['expected_amount'] as num).toInt(),
+      remaining: (row['remaining'] as num).toInt(),
+    );
   }
 
   Future<void> linkToEvent(

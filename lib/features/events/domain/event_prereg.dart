@@ -7,6 +7,14 @@ DateTime seoulDate(DateTime t) {
   return DateTime(s.year, s.month, s.day);
 }
 
+/// 서버가 기록할 지불 유형(get_event_payment_amount 의 payable_type)의 한글 이름.
+String payTypeLabel(String payableType) => switch (payableType) {
+  'prereg' => '가등록',
+  'balance' => '잔금',
+  'prereg_and_balance' => '가등록+잔금',
+  _ => '완납',
+};
+
 // ------------------------------------------------------------ 이벤트 폼 검증
 
 /// 가등록 설정 폼의 항목별 오류 메시지. null 이면 통과. DB 제약과 같은 규칙이다.
