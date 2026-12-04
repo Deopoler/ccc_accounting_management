@@ -33,6 +33,16 @@ class AuthCard extends StatelessWidget {
                     Align(alignment: Alignment.centerLeft, child: leading),
                     const SizedBox(height: 8),
                   ],
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Image.asset(
+                      'assets/logo.png',
+                      width: 56,
+                      height: 56,
+                      excludeFromSemantics: true,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
                   Text(
                     title,
                     style: theme.textTheme.headlineSmall?.copyWith(

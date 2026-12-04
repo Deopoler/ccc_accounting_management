@@ -418,12 +418,23 @@ class _SideNav extends StatelessWidget {
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(28, 4, 16, 20),
-                child: Text(
-                  'CCC 회계',
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: theme.colorScheme.primary,
-                  ),
+                child: Row(
+                  children: [
+                    Image.asset(
+                      'assets/logo.png',
+                      width: 28,
+                      height: 28,
+                      excludeFromSemantics: true,
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      'CCC 회계',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               for (final d in memberDestinations) tile(d),
