@@ -27,8 +27,9 @@ class HomePage extends ConsumerWidget {
     if (campusFallback != null) return campusFallback;
 
     final profileAsync = ref.watch(currentProfileProvider);
-    final profile =
-        profileAsync.hasUsableValue ? profileAsync.requireValue : null;
+    final profile = profileAsync.hasUsableValue
+        ? profileAsync.requireValue
+        : null;
     final refreshing =
         ref.watch(myOrdersProvider).isBackgroundRefreshing ||
         ref.watch(currentRoundProvider).isBackgroundRefreshing ||
@@ -206,10 +207,12 @@ class _TextbookSummaryCard extends ConsumerWidget {
       final thisRound = current == null
           ? const <TextbookOrder>[]
           : list
-              .where(
-                (o) => o.roundId == current.id && o.status != OrderStatus.cancelled,
-              )
-              .toList();
+                .where(
+                  (o) =>
+                      o.roundId == current.id &&
+                      o.status != OrderStatus.cancelled,
+                )
+                .toList();
       final unpaid = list
           .where((o) => o.status == OrderStatus.requested)
           .fold(0, (s, o) => s + o.totalPrice);
@@ -398,10 +401,7 @@ class _EventSummaryCard extends ConsumerWidget {
       final mine = payments.requireValue;
       final targets = events.requireValue.where((e) => mine.containsKey(e.id));
       final unpaid = targets.where((e) => !mine[e.id]!.isPaid).toList();
-      final unpaidTotal = unpaid.fold(
-        0,
-        (s, e) => s + mine[e.id]!.amountFor(e),
-      );
+      final unpaidTotal = unpaid.fold(0, (s, e) => s + _owed(mine[e.id]!, e));
       final today = DateTime.now();
 
       body = Column(
@@ -454,7 +454,9 @@ class _EventSummaryCard extends ConsumerWidget {
                 ),
                 Text(
                   [
-                    formatWon(mine[e.id]!.amountFor(e)),
+                    _owed(mine[e.id]!, e) > 0
+                        ? formatWon(_owed(mine[e.id]!, e))
+                        : '확인 필요',
                     ?dDayLabel(e.daysLeft(today)),
                   ].join(' · '),
                   style: theme.textTheme.bodySmall?.copyWith(
@@ -526,3 +528,9 @@ class _CardPlaceholder extends StatelessWidget {
     );
   }
 }
+
+/// 가등록을 낸 행은 남은 완등록금, 그 외는 전체 금액. 가등록 설정이 꺼진 이벤트도 기록된 입금액을 뺀다.
+int _owed(EventPayment p, Event e) =>
+    p.paymentState == EventPaymentState.preregPaid
+    ? p.amountAt(e, null).remaining
+    : p.amountFor(e);

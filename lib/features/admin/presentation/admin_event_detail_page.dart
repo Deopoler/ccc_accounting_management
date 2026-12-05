@@ -62,6 +62,7 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
   void _refreshLists() {
     ref
       ..invalidate(eventsProvider)
+      ..invalidate(myEventPaymentsProvider)
       ..invalidate(eventSummariesProvider)
       ..invalidate(eventProvider(_id))
       ..invalidate(eventPaymentsProvider(_id))
@@ -74,7 +75,9 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
       await ref
           .read(eventPaymentsProvider(_id).notifier)
           .setPaid(p.id, isPaid: isPaid);
-      ref.invalidate(eventSummariesProvider);
+      ref
+        ..invalidate(eventSummariesProvider)
+        ..invalidate(myEventPaymentsProvider);
     } catch (e) {
       if (mounted) showErrorSnack(context, e);
       // 다른 관리자가 먼저 바꿨을 수 있다. 화면 값을 믿지 않고 서버 값을 다시 받는다.
@@ -135,6 +138,7 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
       }
       ref
         ..invalidate(eventSummariesProvider)
+        ..invalidate(myEventPaymentsProvider)
         ..invalidate(eventsProvider);
     } catch (e) {
       if (mounted) showErrorSnack(context, e);
@@ -155,7 +159,9 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
       await ref
           .read(eventPaymentsProvider(_id).notifier)
           .setAmountOverride(p.id, result.amount);
-      ref.invalidate(eventSummariesProvider);
+      ref
+        ..invalidate(eventSummariesProvider)
+        ..invalidate(myEventPaymentsProvider);
       if (mounted) {
         showSnack(
           context,
@@ -235,6 +241,7 @@ class _AdminEventDetailPageState extends ConsumerState<AdminEventDetailPage> {
       await ref.read(eventRepositoryProvider).deleteEvent(event.id);
       ref
         ..invalidate(eventsProvider)
+        ..invalidate(myEventPaymentsProvider)
         ..invalidate(eventSummariesProvider)
         ..invalidate(unpaidLinkTargetsProvider);
       if (mounted) {

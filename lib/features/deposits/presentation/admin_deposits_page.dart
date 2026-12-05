@@ -64,7 +64,8 @@ class _AdminDepositsPageState extends ConsumerState<AdminDepositsPage> {
       ..invalidate(unpaidLinkTargetsProvider)
       ..invalidate(adminOrdersProvider)
       ..invalidate(eventPaymentsProvider)
-      ..invalidate(eventSummariesProvider);
+      ..invalidate(eventSummariesProvider)
+      ..invalidate(myEventPaymentsProvider);
   }
 
   Future<void> _loadMore(List<BankDeposit> loaded) async {

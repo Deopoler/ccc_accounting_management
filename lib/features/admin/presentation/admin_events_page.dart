@@ -27,6 +27,7 @@ class AdminEventsPage extends ConsumerWidget {
           .createEvent(await ref.requireAdminCampusId(), input);
       ref
         ..invalidate(eventsProvider)
+        ..invalidate(myEventPaymentsProvider)
         ..invalidate(eventSummariesProvider);
       if (context.mounted) {
         showSnack(context, '이벤트를 만들었습니다.');
