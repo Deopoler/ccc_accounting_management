@@ -1180,8 +1180,8 @@ void main() {
     await tester.tap(find.widgetWithText(OutlinedButton, '대상 연결'));
     await tester.pumpAndSettle();
     expect(find.text('추천 후보'), findsNothing);
-    expect(find.text('멀티 후보'), findsNothing);
-    expect(find.text('완납 이벤트 후보'), findsNothing);
+    expect(find.textContaining(RegExp(r'^멀티 후보( ·|$)')), findsNothing);
+    expect(find.textContaining(RegExp(r'^완납 이벤트 후보( ·|$)')), findsNothing);
 
     // 수동 선택한 o1 이 미납 목록 새로고침으로 사라지면 선택이 정리되고 연결 버튼이 비활성화된다.
     await tester.tap(find.byType(CheckboxListTile));
@@ -1231,9 +1231,9 @@ void main() {
     await tester.tap(find.widgetWithText(OutlinedButton, '대상 연결'));
     await tester.pumpAndSettle();
     expect(find.text('추천 후보'), findsOneWidget);
-    expect(find.text('멀티 후보'), findsOneWidget);
+    expect(find.text('멀티 후보 · 20240001'), findsOneWidget);
     expect(find.text('12,000원'), findsOneWidget);
-    expect(find.text('완납 이벤트 후보'), findsNothing);
+    expect(find.textContaining(RegExp(r'^완납 이벤트 후보( ·|$)')), findsNothing);
 
     await tester.tap(find.widgetWithText(OutlinedButton, '연결'));
     await tester.pumpAndSettle();

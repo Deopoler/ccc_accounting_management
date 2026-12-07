@@ -981,6 +981,22 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
     return matchedCount == wanted.length ? sum : null;
   }
 
+  /// 동명이인 후보를 구분하도록 최신 미납 대상의 학번을 붙인다. (서버 후보 이름에는 학번이 없다)
+  String _candidateTitle(DepositCandidate cand, UnpaidLinkTargets? targets) {
+    String? studentId;
+    if (targets != null && cand.isEvent) {
+      studentId = _findEventTarget(
+        targets,
+        cand.eventPaymentId ?? '',
+      )?.studentId;
+    } else if (targets != null) {
+      for (final o in targets.orders) {
+        if (cand.orderIds.contains(o.orderId)) studentId = o.studentId;
+      }
+    }
+    return studentId == null || studentId.isEmpty ? cand.label : '${cand.label} · $studentId';
+  }
+
   /// 가등록 규칙을 쓸 수 있는 이벤트 후보는 입금 시각 기준으로 서버가 기록할 유형과 금액을 보여준다.
   String _candidateAmountText(
     DepositCandidate cand,
@@ -1188,7 +1204,7 @@ class _LinkDepositDialogState extends ConsumerState<_LinkDepositDialog> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  cand.label,
+                                  _candidateTitle(cand, displayTargets),
                                   style: theme.textTheme.bodyMedium,
                                 ),
                                 Text(
