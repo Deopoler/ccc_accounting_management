@@ -1,14 +1,14 @@
 {
-  // F5 로 실행. 접속 정보 파일(env.json / env.staging.json)은 docs/개발/설치.md 참고.
+  // F5 로 실행. 접속 정보 파일(env.json / env.local.json)은 docs/개발/설치.md 참고.
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "테스트 서버 (staging)",
+      "name": "로컬 Supabase",
       "request": "launch",
       "type": "dart",
       "program": "lib/main.dart",
       "deviceId": "chrome",
-      "args": ["--dart-define-from-file=env.staging.json"]
+      "args": ["--dart-define-from-file=env.local.json"]
     },
     {
       "name": "운영 서버",

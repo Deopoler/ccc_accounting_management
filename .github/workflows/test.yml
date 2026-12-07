@@ -1,5 +1,5 @@
 # 공통 테스트 (analyze · flutter test · DB 권한 테스트).
-# 운영 배포(deploy-pages.yml)와 테스트 서버 적용(staging.yml)이 먼저 이것을 통과해야 DB 를 바꾼다.
+# 운영 배포(deploy-pages.yml)와 브랜치 테스트(branch-test.yml)가 이것을 통과해야 DB 를 바꾼다.
 name: Test
 
 on:
