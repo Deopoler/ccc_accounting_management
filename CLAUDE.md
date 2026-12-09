@@ -39,4 +39,13 @@ flutter run -d chrome --dart-define-from-file=env.local.json
 ## 문서
 - 동작이 바뀌면 해당 문서도 같이 고친다.
 - `docs/개발/`: `업무규칙.md`(돈 · 회차 · 입금 매칭), `권한과보안.md`, `테스트.md`, `테스트서버와배포.md`, `설치.md`, `디자인.md`, `인수인계.md`(계정 · 비밀값 · 남은 일)
+- 코드 · DB · 규약 참고: `docs/개발/코드지도.md`(기능별 파일·provider·라우팅), `DB지도.md`(테이블·최신 RPC·트리거), `규칙모음.md`(예외·함정·연동 체크리스트)
 - 프로젝트 전용 스킬은 `.claude/skills/`(Supabase, Flutter, Dart)에 있다.
+
+## 코드 지도
+- `lib/features/<기능>/{data,domain,presentation}`: 필요한 계층만 둔다. Riverpod provider 는 `presentation/*_providers.dart`.
+- 기능: `auth`(로그인·가입) · `home` · `textbooks`(교재·신청 회차) · `events`(이벤트 회비, `domain/event.dart` 에 금액 규칙) · `deposits`(자동 입금 확인) · `admin`(관리자 화면·회원·CSV) · `campus` · `settings`(계좌) · `push` · `feedback`
+- `lib/core/router/`: 경로(`routes.dart`), 라우터(`app_router.dart`), 권한 가드(`auth_guard.dart`), 재방문 갱신(`route_revalidation.dart`), 팝업 뒤로가기(`popup_*`). 새 화면은 여기에 등록한다.
+- `lib/core/theme/app_theme.dart`: 색·둥글기. `lib/core/riverpod/cache_for.dart`: 5분 표시 캐시 (돈 작업 직전에는 `refetchFresh` / `fetchPayment` 등으로 서버 재조회).
+- `supabase/functions/_shared/deposit-parsers/`: 은행 알림 파서 (Deno 테스트). 파서를 바꾸면 `deposit-ingest` · `deposit-reparse` 동작도 확인한다.
+- `supabase/tests/*.test.mjs`: PGlite DB 권한 테스트. 기능별 파일에 추가한다.

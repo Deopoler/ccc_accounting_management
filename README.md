@@ -15,6 +15,7 @@ CCC 의 교재 신청과 이벤트 회비를 관리하는 웹앱. 여러 캠퍼�
 | 사용자 | [기능 소개](docs/기능소개.md) · [사용법](docs/사용법.md) (회원 / 캠퍼스 관리자 / 총괄 관리자) |
 | 개발 | [설치와 Supabase 설정](docs/개발/설치.md) · [로컬 검증과 배포](docs/개발/테스트서버와배포.md) · [테스트](docs/개발/테스트.md) · [인수인계](docs/개발/인수인계.md) · [자동 입금 설정](docs/자동입금확인-설정.md) |
 | 설계 | [인증 · 권한 · 보안](docs/개발/권한과보안.md) · [업무 규칙](docs/개발/업무규칙.md) · [디자인 · 폰트](docs/개발/디자인.md) |
+| 참고 | [코드 지도](docs/개발/코드지도.md) · [DB 지도](docs/개발/DB지도.md) · [코딩 규칙 · 체크리스트](docs/개발/규칙모음.md) |
 
 ## 기술
 
@@ -54,7 +55,7 @@ deno test supabase/functions/_shared/deposit-parsers
 
 ```text
 lib/
-  core/          config · router(가드) · theme · utils · 공통 위젯
+  core/          config · router(가드) · theme · riverpod(캐시) · supabase · push · utils · 공통 위젯
   features/      auth · home · textbooks · events · deposits · admin · campus · settings · push · feedback
                  (data / domain / presentation 중 필요한 것만)
 supabase/
