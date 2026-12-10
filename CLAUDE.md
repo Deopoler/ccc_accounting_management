@@ -37,7 +37,7 @@ flutter run -d chrome --dart-define-from-file=env.local.json
 - 색 · 둥글기는 `lib/core/theme/app_theme.dart` 의 `context.colors` / `AppRadius` 만 쓴다.
 
 ## 문서
-- 동작이 바뀌면 해당 문서도 같이 고친다.
+- 동작이 바뀌면 해당 문서도 같이 고친다. 마이그레이션 · 기능 파일을 추가하면 `DB지도.md` · `코드지도.md` 도 갱신한다.
 - `docs/개발/`: `업무규칙.md`(돈 · 회차 · 입금 매칭), `권한과보안.md`, `테스트.md`, `테스트서버와배포.md`, `설치.md`, `디자인.md`, `인수인계.md`(계정 · 비밀값 · 남은 일)
 - 코드 · DB · 규약 참고: `docs/개발/코드지도.md`(기능별 파일·provider·라우팅), `DB지도.md`(테이블·최신 RPC·트리거), `규칙모음.md`(예외·함정·연동 체크리스트)
 - 프로젝트 전용 스킬은 `.claude/skills/`(Supabase, Flutter, Dart)에 있다.
